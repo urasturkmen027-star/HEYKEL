@@ -160,9 +160,33 @@ async function renderPanel() {
       <div><h1>Merhaba, ${esc(me.displayName)}</h1><p class="muted" style="margin:0">Yeni bir heykele başla ya da kaldığın yerden devam et.</p></div>
       <button class="btn primary" data-new>＋ Yeni heykel</button>
     </div>
+    <div data-welcome></div>
     <div class="grid"></div>
   </div>`);
   app.append(page);
+  let tutSeen = false;
+  try { tutSeen = localStorage.getItem('heykel-ogretici') === '1'; } catch {}
+  if (!list.length || !tutSeen) {
+    const w = el(`<div class="welcome">
+      <div>
+        <h2>İlk heykelini birlikte yapalım</h2>
+        <p style="margin:0 0 14px;opacity:.9">Adım adım öğretici sana her şeyi ekranda gösterir. Yaklaşık 3 dakika sürer.</p>
+        <button class="btn" data-tutstart>▶ Öğreticiyle başla</button>
+      </div>
+      <ol>
+        <li>Tel iskeleti bük</li>
+        <li>İskeleti kille sar</li>
+        <li>Kil ekle, şekillendir, yumuşat</li>
+        <li>Kaydet, 3B yazıcı için indir</li>
+      </ol>
+    </div>`);
+    w.querySelector('[data-tutstart]').onclick = async () => {
+      try { localStorage.removeItem('heykel-ogretici'); } catch {}
+      const id = await createSculpture({ name: 'İlk heykelim', preset: 'insan' });
+      go('#heykel-' + id);
+    };
+    page.querySelector('[data-welcome]').append(w);
+  }
   const grid = page.querySelector('.grid');
   const nc = el(`<button class="new-card"><div style="text-align:center"><div style="font-size:2.4rem">＋</div>Yeni heykel</div></button>`);
   nc.onclick = () => newSculptureModal();
@@ -206,6 +230,22 @@ function btn(label, onClick, cls = '') {
 }
 
 // ---------- Yeni heykel ----------
+async function createSculpture({ name = 'Yeni heykel', preset = 'insan', wire = 'aluminyum', clay = 'terrakota', kind = 'taslak', res = 88, height = 30, classId = '', assignmentId = '' } = {}) {
+  const id = db.uid();
+  const now = Date.now();
+  await db.put('sculptures', {
+    id, owner: me.username, ownerName: me.displayName, name, kind, resolution: res, realHeightCm: height,
+    classId, assignmentId, public: false, forSale: false, price: '', notes: '',
+    createdAt: now, updatedAt: now, thumbnail: '',
+    ops: [
+      { type: 'wireType', wire, t: now },
+      { type: 'armature', preset, radius: 0.016, wireType: wire, t: now },
+      { type: 'clayType', clay, t: now },
+    ],
+  });
+  return id;
+}
+
 export async function newSculptureModal(preset = {}) {
   const classes = (await db.all('classes')).filter((c) => c.members.includes(me.username) || c.teacher === me.username);
   const state = { preset: 'insan', wire: 'aluminyum', clay: 'terrakota', kind: 'taslak', res: 88, classId: preset.classId || '', assignmentId: preset.assignmentId || '' };
