@@ -3,7 +3,7 @@
 // yüzeye çevrilir. Heykel üzerindeki her işlem bir "op" (adım) olarak kaydedilir;
 // böylece yapım aşamaları baştan sona tekrar oynatılabilir.
 import * as THREE from 'three';
-import { MarchingCubes } from 'three/addons/MarchingCubes.js';
+import { ChunkMesher } from './mesher.js';
 import { CLAYS, WIRES } from './materials.js';
 import { PRESETS, wireGeometry, samplePoints, wireLength, makeWireMaterial, twistedGeometries, supportPoints } from './armature.js';
 
@@ -16,13 +16,9 @@ export class Sculpture {
     this.group = new THREE.Group();
 
     this.clayMaterial = new THREE.MeshStandardMaterial({ color: '#b4603a', roughness: 0.85, metalness: 0 });
-    this.mc = new MarchingCubes(resolution, this.clayMaterial, false, false, 260000);
-    this.mc.isolation = ISO;
-    this.mc.frustumCulled = false;
-    this.mc.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.8);
-    this.mc.castShadow = true;
-    this.mc.receiveShadow = true;
-    this.group.add(this.mc);
+    this.mesher = new ChunkMesher(resolution, this.clayMaterial, ISO);
+    this.field = this.mesher.field;
+    this.group.add(this.mesher.group);
 
     this.armatureGroup = new THREE.Group();
     this.group.add(this.armatureGroup);
@@ -43,14 +39,14 @@ export class Sculpture {
   }
 
   reset() {
-    this.mc.field.fill(0);
+    this.field.fill(0);
+    this.mesher.markAll();
     this.wires = [];
     this.butterflies = [];
     this.wireType = 'aluminyum';
     this.wireRadius = 0.016;
     this.setClay('terrakota');
     this.rebuildArmature();
-    this.dirty = true;
   }
 
   setClay(key) {
@@ -142,7 +138,7 @@ export class Sculpture {
     const i = Math.floor(gx), j = Math.floor(gy), k = Math.floor(gz);
     if (i < 0 || j < 0 || k < 0 || i >= n - 1 || j >= n - 1 || k >= n - 1) return 0;
     const fx = gx - i, fy = gy - j, fz = gz - k;
-    const f = this.mc.field, n2 = n * n;
+    const f = this.field, n2 = n * n;
     const q = i + j * n + k * n2;
     const c00 = f[q] * (1 - fx) + f[q + 1] * fx;
     const c10 = f[q + n] * (1 - fx) + f[q + n + 1] * fx;
@@ -205,6 +201,7 @@ export class Sculpture {
     const j0 = Math.max(2, Math.floor(gy - gr)), j1 = Math.min(n - 3, Math.ceil(gy + gr));
     const k0 = Math.max(2, Math.floor(gz - gr)), k1 = Math.min(n - 3, Math.ceil(gz + gr));
     const r2 = r * r;
+    this.mesher.markRange(i0, i1, j0, j1, k0, k1);
     for (let k = k0; k <= k1; k++) {
       const z = (k - h) / h, dz = z - c.z;
       for (let j = j0; j <= j1; j++) {
@@ -220,7 +217,7 @@ export class Sculpture {
 
   // ---------- Fırça ----------
   brush(tool, center, r, s) {
-    const f = this.mc.field;
+    const f = this.field;
     const n = this.res, n2 = n * n;
     const c = center.clone();
     const r2 = r * r;
@@ -236,7 +233,6 @@ export class Sculpture {
         updates.push(q, f[q] + (avg - f[q]) * Math.min(1, s * 1.6) * w);
       });
       for (let i = 0; i < updates.length; i += 2) f[updates[i]] = updates[i + 1];
-      this.dirty = true;
       return;
     }
     if (tool === 'duzle') {
@@ -249,7 +245,6 @@ export class Sculpture {
         const target = Math.min(1, Math.max(0, ISO - sd / (2 * band)));
         f[q] += (target - f[q]) * Math.min(1, s) * w * 0.6;
       });
-      this.dirty = true;
       return;
     }
     if (tool === 'doku') {
@@ -261,7 +256,6 @@ export class Sculpture {
         const rnd = (h & 0xffff) / 0xffff - 0.5;
         f[q] = Math.min(1, Math.max(0, f[q] + rnd * s * 0.5 * w));
       });
-      this.dirty = true;
       return;
     }
     const amt = s * 0.35;
@@ -270,19 +264,17 @@ export class Sculpture {
       if (tool === 'ekle' || tool === 'sisir') f[q] = Math.min(1, f[q] + amt * w);
       else f[q] = Math.max(0, f[q] - amt * w * (tool === 'oy' ? 1.3 : 1));
     });
-    this.dirty = true;
   }
 
   // Bir SDF'yi (işaretli uzaklık) alana kil olarak ekler.
   addSDF(c, reach, sdf) {
-    const f = this.mc.field;
+    const f = this.field;
     const band = this.cell * 1.2;
     this.forEachCell(c, reach + band * 2, (q, x, y, z) => {
       const d = sdf(x, y, z);
       const v = Math.min(1, Math.max(0, ISO - d / (2 * band)));
       if (v > f[q]) f[q] = v;
     });
-    this.dirty = true;
   }
 
   shape(kind, c, nrm, size) {
@@ -418,8 +410,8 @@ export class Sculpture {
         break;
       }
       case 'clearClay':
-        this.mc.field.fill(0);
-        this.dirty = true;
+        this.field.fill(0);
+        this.mesher.markAll();
         break;
       case 'stage':
         break;
@@ -433,19 +425,12 @@ export class Sculpture {
   }
 
   update() {
-    if (!this.dirty) return;
-    this.mc.normal_cache.fill(0);
-    this.mc.update();
-    this.dirty = false;
+    this.mesher.update();
   }
 
   // ---------- Ölçüm ve dışa aktarma ----------
   clayGeometry() {
-    const count = this.mc.count;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(this.mc.positionArray.slice(0, count * 3), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(this.mc.normalArray.slice(0, count * 3), 3));
-    return g;
+    return this.mesher.geometry();
   }
 
   armatureGeometries() {

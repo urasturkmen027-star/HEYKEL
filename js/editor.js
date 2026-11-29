@@ -69,12 +69,34 @@ export async function openEditor(app, s, me) {
   const $ = (q) => root.querySelector(q);
   const side = $('.side'), rail = $('.rail'), props = $('.props'), vp = $('.viewport'), steps = $('.steps');
 
+  // ---------- Hızlı alet çubuğu ----------
+  const quick = el(`<div class="quickbar" role="toolbar" aria-label="Hızlı aletler"></div>`);
+  vp.append(quick);
+  function renderQuick() {
+    quick.innerHTML = '';
+    ['ekle', 'oy', 'yumusat', 'duzle', 'bastir'].forEach((k) => {
+      const t = TOOLS[k];
+      const b = el(`<button class="qb ${mode.kind === 'brush' && mode.tool === k ? 'on' : ''}" title="${esc(t.name)}: ${esc(t.desc)}"><span>${t.icon}</span><small>${esc(t.name.split(' ')[0])}</small></button>`);
+      b.onclick = () => { if (tab !== 'aletler') { tab = 'aletler'; } setMode({ kind: 'brush', tool: k }); renderAll(); };
+      quick.append(b);
+    });
+    const sz = el(`<label class="qs" title="Fırça boyutu ([ ])"><small>Boyut</small><input type="range" min="0.02" max="0.3" step="0.005" value="${set.r}"></label>`);
+    sz.querySelector('input').oninput = (e) => { set.r = +e.target.value; cursor.scale.setScalar(set.r); };
+    const pw = el(`<label class="qs" title="Güç"><small>Güç</small><input type="range" min="0.05" max="1" step="0.05" value="${set.s}"></label>`);
+    pw.querySelector('input').oninput = (e) => { set.s = +e.target.value; };
+    const sym = el(`<button class="qb ${set.sym ? 'on' : ''}" title="Simetri (X)"><span>⇋</span><small>Simetri</small></button>`);
+    sym.onclick = () => { set.sym = !set.sym; renderQuick(); };
+    const un = el(`<button class="qb" title="Geri al (Ctrl+Z)"><span>↶</span><small>Geri</small></button>`);
+    un.onclick = () => undo();
+    quick.append(sz, pw, sym, un);
+  }
+
   // ---------- Sahne ----------
   const sculpt = new Sculpture(s.resolution || 88);
   const viewer = new Viewer(vp);
   viewer.scene.add(sculpt.group);
   sculpt.applyAll(ops);
-  viewer.onFrame = () => sculpt.update();
+  viewer.onFrame = () => sculpt.mesher.update(14); // karede en fazla ~14 ms: arayüz takılmaz
 
   const cursor = new THREE.Mesh(
     new THREE.TorusGeometry(1, 0.035, 8, 48),
@@ -97,9 +119,10 @@ export async function openEditor(app, s, me) {
   const hMatSel = new THREE.MeshBasicMaterial({ color: '#f2a516', depthTest: false });
   const hMatSup = new THREE.MeshBasicMaterial({ color: '#c0392b', depthTest: false, transparent: true, opacity: 0.9 });
 
+  const handlesActive = () => JOINT_MODES.has(mode.kind) || (tab === 'iskelet' && mode.kind === 'orbit');
   function renderHandles() {
     handles.clear();
-    if (!JOINT_MODES.has(mode.kind)) return;
+    if (!handlesActive()) return;
     sculpt.wires.forEach((w, wi) => {
       w.points.forEach((p, pi) => {
         const m = new THREE.Mesh(hGeo, wi === selectedWire ? hMatSel : w.kind === 'support' ? hMatSup : hMat);
@@ -231,6 +254,7 @@ export async function openEditor(app, s, me) {
     const st = PRO_STAGES[viewStage];
     tab = st.tab;
     stageDefaults(st);
+    renderHandles();
     renderAll();
   }
 
@@ -265,6 +289,7 @@ export async function openEditor(app, s, me) {
     }
     viewer.canvas.style.cursor = m.kind === 'orbit' ? 'grab' : 'crosshair';
     renderHandles();
+    if (quick.isConnected) renderQuick();
   }
 
   function finishWire() {
@@ -385,7 +410,7 @@ export async function openEditor(app, s, me) {
       wireDraft.push(clampBox(p.clone()));
       renderDraft();
       consumed = true;
-    } else if (k === 'joint' || k === 'deleteJoint') {
+    } else if (k === 'joint' || k === 'deleteJoint' || (k === 'orbit' && tab === 'iskelet')) {
       const hh = handleHit(e);
       if (hh) {
         if (k === 'deleteJoint') {
@@ -399,7 +424,7 @@ export async function openEditor(app, s, me) {
         consumed = true;
       } else {
         const h = hitTest(e, { clay: false, base: false });
-        if (h?.kind === 'wire') { selectedWire = h.wireIndex; renderHandles(); renderSide(); consumed = true; }
+        if (h?.kind === 'wire' && h.wireIndex !== selectedWire) { selectedWire = h.wireIndex; renderHandles(); renderSide(); }
       }
     } else if (k === 'insertJoint') {
       const h = hitTest(e, { clay: false, base: false });
@@ -451,9 +476,22 @@ export async function openEditor(app, s, me) {
       return;
     }
     if (stroke) {
+      const evs = e.getCoalescedEvents?.() || [];
+      const list = evs.length > 1 ? evs.filter((_, i) => i % Math.ceil(evs.length / 4) === 0 || i === evs.length - 1) : [e];
+      for (const ev of list) strokeTo(ev);
+      return;
+    }
+    if (mode.kind === 'brush' || mode.kind === 'shape') {
+      const h = e.buttons ? null : hitTest(e, { base: mode.kind === 'shape' || mode.tool === 'ekle' });
+      if (h) showCursor(h, mode.kind === 'brush' ? set.r : set.shapeSize);
+      else cursor.visible = false;
+    }
+  };
+  function strokeTo(e) {
+    {
       const h = hitTest(e, { base: stroke.tool === 'ekle' });
       if (h) {
-        const step = Math.max(0.004, stroke.r * 0.3);
+        const step = Math.max(0.004, stroke.r * 0.22);
         const d = h.point.distanceTo(last);
         if (d > stroke.r * 4) { last.copy(h.point); strokePoint(h.point); }
         else if (d >= step) {
@@ -463,14 +501,8 @@ export async function openEditor(app, s, me) {
         }
         showCursor(h, stroke.r);
       }
-      return;
     }
-    if (mode.kind === 'brush' || mode.kind === 'shape') {
-      const h = e.buttons ? null : hitTest(e, { base: mode.kind === 'shape' || mode.tool === 'ekle' });
-      if (h) showCursor(h, mode.kind === 'brush' ? set.r : set.shapeSize);
-      else cursor.visible = false;
-    }
-  };
+  }
   const onUp = () => {
     if (drag) {
       if (drag.moved) pushOp({ type: 'moveJoint', w: drag.w, i: drag.i, p: sculpt.wires[drag.w].points[drag.i].slice() }, true);
@@ -517,6 +549,7 @@ export async function openEditor(app, s, me) {
         tab = t.id;
         const keep = (t.id === 'aletler' && mode.kind === 'brush') || (t.id === 'sekil' && mode.kind === 'shape') || (t.id === 'iskelet' && mode.kind !== 'brush' && mode.kind !== 'shape');
         if (!keep) setMode({ kind: 'orbit' });
+        renderHandles();
         renderAll();
       };
       rail.append(b);
@@ -561,7 +594,7 @@ export async function openEditor(app, s, me) {
   function renderSide() {
     side.innerHTML = '';
     if (tab === 'iskelet') {
-      side.append(el(`<div><h3>İskelet (armatür)</h3><div class="hint">Profesyonel atölyedeki gibi: önce kaideye destek demiri, sonra alüminyum armatür teli, sonra kelebekler. İskeleti şablondan başlatabilir ya da tel tel kendin kurabilirsin; her eklemi sürükleyerek ayarla.</div></div>`));
+      side.append(el(`<div><h3>İskelet (armatür)</h3><div class="hint">Profesyonel atölyedeki gibi: önce kaideye destek demiri, sonra alüminyum armatür teli, sonra kelebekler. <b>Mavi noktaları doğrudan sürükleyerek</b> teli bük; bir tele tıklayınca seçilir.</div></div>`));
 
       side.append(sub('ELLE KURMA VE AYAR'));
       const g1 = el(`<div class="row" style="margin-bottom:8px"></div>`);
@@ -741,10 +774,7 @@ export async function openEditor(app, s, me) {
     if (isCurrent && !allDone) {
       const done = checks.filter(Boolean).length;
       const b = el(`<button class="btn primary" style="width:100%;white-space:normal">✓ Aşamayı tamamla${viewStage < PRO_STAGES.length - 1 ? ' → ' + esc(PRO_STAGES[viewStage + 1].short) : ''}</button>`);
-      b.onclick = async () => {
-        if (done < st.checklist.length && !(await confirmBox(`Kontrol listesinde ${st.checklist.length - done} madde işaretlenmedi. Yine de aşamayı tamamlamak istiyor musun?`, 'Tamamla'))) return;
-        completeStage();
-      };
+      b.onclick = completeStage;
       act.append(b, el(`<div class="small muted" style="margin-top:6px">${done}/${st.checklist.length} madde işaretli. Tamamlayınca bu anın fotoğrafı ve notun kayda geçer.</div>`));
     } else if (isDone) {
       act.append(el(`<div class="small" style="color:var(--ok);font-weight:600">✓ Bu aşama tamamlandı. Gerekirse yine de üzerinde çalışabilirsin.</div>`));
@@ -789,6 +819,7 @@ export async function openEditor(app, s, me) {
   const statsTimer = setInterval(refreshStats, 1200);
 
   function renderAll() {
+    renderQuick();
     renderRail();
     renderSteps();
     renderSide();
@@ -865,6 +896,18 @@ export async function openEditor(app, s, me) {
         },
       }],
     });
+  }
+
+  // İlk kullanım yardımı
+  let seenHelp = false;
+  try { seenHelp = localStorage.getItem('heykel-yardim') === '1'; } catch {}
+  if (!seenHelp) {
+    const help = el(`<div class="help-card"><b>Nasıl kullanılır?</b>
+      <ul><li><b>Model üzerinde sürükle:</b> seçili aletle çalış</li><li><b>Boşlukta sürükle:</b> heykeli döndür · <b>tekerlek:</b> yakınlaş</li>
+      <li><b>İskelet bölümünde</b> mavi noktaları sürükleyerek teli bük</li><li>Alttaki çubuktan aleti, boyutu ve gücü hızlıca değiştir</li></ul>
+      <button class="btn sm primary">Anladım</button></div>`);
+    help.querySelector('button').onclick = () => { help.remove(); try { localStorage.setItem('heykel-yardim', '1'); } catch {} };
+    vp.append(help);
   }
 
   // Başlangıç
