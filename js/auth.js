@@ -20,9 +20,16 @@ async function hash(password, salt) {
   return 'f' + (h >>> 0).toString(16);
 }
 
+function normalize(username) {
+  return String(username || '').trim().toLocaleLowerCase('tr-TR');
+}
+
 export async function register({ username, displayName, password, role }) {
-  username = username.trim().toLowerCase();
-  if (!/^[a-z0-9_.-]{3,20}$/.test(username)) throw new Error('Kullanıcı adı 3-20 karakter olmalı (harf, rakam, _ . -).');
+  username = normalize(username);
+  if (username.length < 3) throw new Error('Kullanıcı adı en az 3 karakter olmalı.');
+  if (username.length > 20) throw new Error('Kullanıcı adı en fazla 20 karakter olabilir.');
+  if (/\s/.test(username)) throw new Error('Kullanıcı adında boşluk olamaz. Örnek: ali_yilmaz');
+  if (!/^[a-z0-9_.\-çğıöşü]+$/.test(username)) throw new Error('Kullanıcı adında sadece harf, rakam ve _ . - kullanılabilir.');
   if (password.length < 6) throw new Error('Şifre en az 6 karakter olmalı.');
   if (await db.get('users', username)) throw new Error('Bu kullanıcı adı zaten alınmış.');
   const salt = randomSalt();
@@ -40,7 +47,7 @@ export async function register({ username, displayName, password, role }) {
 }
 
 export async function login(username, password) {
-  username = username.trim().toLowerCase();
+  username = normalize(username);
   const user = await db.get('users', username);
   if (!user || (await hash(password, user.salt)) !== user.hash) throw new Error('Kullanıcı adı veya şifre hatalı.');
   localStorage.setItem(SESSION_KEY, username);

@@ -126,7 +126,7 @@ function renderAuth(mode) {
   } else {
     form.innerHTML = `
       <div class="field"><label>Ad soyad</label><input class="input" name="d" autocomplete="name"></div>
-      <div class="field"><label>Kullanıcı adı</label><input class="input" name="u" autocomplete="username" required></div>
+      <div class="field"><label>Kullanıcı adı</label><input class="input" name="u" autocomplete="username" placeholder="ör. ayse_kaya" required><span class="small muted">3-20 karakter, boşluksuz. Harf, rakam ve _ . - kullanılabilir.</span></div>
       <div class="field"><label>Şifre (en az 6 karakter)</label><input class="input" name="p" type="password" autocomplete="new-password" required></div>
       <div class="field"><label>Hesap türü</label>
         <div class="roles">
