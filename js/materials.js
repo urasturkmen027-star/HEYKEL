@@ -24,6 +24,8 @@ export const TOOLS = {
   yumusat: { name: 'Yumuşat', icon: '～', desc: 'Pürüzleri düzeltir' },
   bastir: { name: 'Bastır', icon: '▾', desc: 'Yüzeyi içeri bastırır (başparmak)' },
   sisir: { name: 'Şişir', icon: '◉', desc: 'Bölgeyi dışarı şişirir' },
+  duzle: { name: 'Rende', icon: '▱', desc: 'Düzlem bulur, formu keskinleştirir' },
+  doku: { name: 'Doku', icon: '⁘', desc: 'Tarak / sünger izi bırakır' },
 };
 
 export const SHAPES = {

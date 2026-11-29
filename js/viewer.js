@@ -43,9 +43,11 @@ export class Viewer {
     table.position.y = -1.1;
     table.receiveShadow = true;
     this.scene.add(table);
+    this.table = table;
     const grid = new THREE.GridHelper(6, 30, '#b9b0a2', '#cec6b9');
     grid.position.y = -1.099;
     this.scene.add(grid);
+    this.grid = grid;
 
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.target.set(0, -0.1, 0);
@@ -74,6 +76,12 @@ export class Viewer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  setSilhouette(on) {
+    this.table.visible = !on;
+    this.grid.visible = !on;
+    this.scene.background.set(on ? '#f7f3ec' : '#e9e4db');
   }
 
   setView(name) {

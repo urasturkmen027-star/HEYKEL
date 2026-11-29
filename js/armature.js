@@ -17,8 +17,8 @@ function circle(cx, cy, cz, r, plane = 'xy', n = 14) {
 
 export const PRESETS = {
   bos: {
-    name: 'Sadece destek çubuğu',
-    desc: 'Kaideden yükselen tek çubuk. Kendi iskeletini çiz.',
+    name: 'Boş: kendim kuracağım',
+    desc: 'Sadece kaideden yükselen tek çubuk. İskeleti tel tel kendin kur.',
     wires: () => [[[0, -1, 0], [0, -0.2, 0]]],
   },
   insan: {
@@ -117,3 +117,48 @@ export function wireLength(points) {
   for (let i = 1; i < s.length; i++) l += s[i].distanceTo(s[i - 1]);
   return l;
 }
+
+// Çift bükümlü tel: iki ince tel birbirinin etrafında döner.
+export function twistedGeometries(points, radius) {
+  const v = points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  if (v.length < 2) return [];
+  const curve = v.length === 2 ? new THREE.LineCurve3(v[0], v[1]) : new THREE.CatmullRomCurve3(v, false, 'centripetal');
+  const len = curve.getLength();
+  const n = Math.max(24, Math.ceil(len / 0.01));
+  const frames = curve.computeFrenetFrames(n, false);
+  const twists = len / (radius * 10); // her ~10 yarıçapta bir tur
+  const r = radius * 0.55;
+  const out = [];
+  for (const phase of [0, Math.PI]) {
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const a = phase + t * twists * Math.PI * 2;
+      const p = curve.getPointAt(t);
+      p.addScaledVector(frames.normals[i], Math.cos(a) * r).addScaledVector(frames.binormals[i], Math.sin(a) * r);
+      pts.push(p);
+    }
+    out.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), n * 2, radius * 0.5, 6, false));
+  }
+  return out;
+}
+
+// Destek demiri: kaidenin arkasından yükselen ve figürün belinden tutan L biçimli boru.
+export function supportPoints(attach) {
+  const [x, y, z] = attach;
+  const backZ = Math.min(-0.5, z - 0.35);
+  return [[x, -1.0, backZ], [x, y, backZ], [x, y, z]];
+}
+
+// İnsan figürü oran kılavuzu (7,5 baş kanonu): baş ölçüsüne göre işaret noktaları
+export const CANON = [
+  [0, 'Tepe'],
+  [1, 'Çene'],
+  [2, 'Göğüs ucu'],
+  [3, 'Göbek'],
+  [4, 'Kasık'],
+  [5, 'Uyluk ortası'],
+  [6, 'Diz altı'],
+  [7, 'Baldır'],
+  [7.5, 'Taban'],
+];

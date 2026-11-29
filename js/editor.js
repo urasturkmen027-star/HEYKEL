@@ -5,28 +5,36 @@ import * as db from './db.js';
 import { Sculpture } from './sculpt.js';
 import { Viewer } from './viewer.js';
 import { CLAYS, WIRES, TOOLS, SHAPES } from './materials.js';
-import { PRESETS } from './armature.js';
-import { describeOp, CLAY_OPS } from './ops.js';
+import { PRESETS, CANON } from './armature.js';
+import { PRO_STAGES, currentStageIndex } from './stages.js';
+import { describeOp } from './ops.js';
 import { esc, el, toast, modal, confirmBox, timeAgo, LOGO, saveFile, slug } from './ui.js';
 
 const r3 = (v) => Math.round(v * 1000) / 1000;
-const MIN_OPS = 2; // İlk iki adım (tel malzemesi + iskelet) geri alınamaz: her heykel iskeletle başlar.
+const MIN_OPS = 2; // İlk iki adım (tel malzemesi + başlangıç iskeleti) geri alınamaz.
 
 const TABS = [
-  { id: 'iskelet', ic: '🦴', label: 'İskelet', step: '1. İskeleti kur' },
-  { id: 'kil', ic: '🟤', label: 'Kil', step: '2. Kili seç' },
-  { id: 'sekil', ic: '⬤', label: 'Ekle', step: '3. Kaba form' },
-  { id: 'aletler', ic: '✋', label: 'Aletler', step: '4. Detaylandır' },
-  { id: 'asamalar', ic: '🎞', label: 'Aşamalar', step: '5. Aşamalar ve baskı' },
+  { id: 'iskelet', ic: '🦴', label: 'İskelet' },
+  { id: 'kil', ic: '🟤', label: 'Kil' },
+  { id: 'sekil', ic: '⬤', label: 'Ekle' },
+  { id: 'aletler', ic: '✋', label: 'Aletler' },
+  { id: 'kayit', ic: '🎞', label: 'Kayıt' },
 ];
+
+const JOINT_MODES = new Set(['joint', 'insertJoint', 'deleteJoint']);
 
 export async function openEditor(app, s, me) {
   const ops = s.ops.slice();
   const redo = [];
+  s.checks = s.checks || {};
+  s.stageNotes = s.stageNotes || {};
   let changed = false;
-  let tab = ops.some((o) => CLAY_OPS.has(o.type)) ? 'aletler' : 'iskelet';
+  let stageIdx = currentStageIndex(ops);
+  let viewStage = Math.min(stageIdx, PRO_STAGES.length - 1);
+  let tab = PRO_STAGES[viewStage].tab;
   let mode = { kind: 'orbit' };
-  const set = { r: 0.08, s: 0.5, sym: false, shapeSize: 0.12, wrap: 0.05, wireR: 0.016, xray: false };
+  let selectedWire = -1;
+  const set = { r: 0.08, s: 0.5, sym: false, shapeSize: 0.12, wrap: 0.04, wireR: 0.016, twisted: false, xray: false, guide: false, sil: false };
 
   app.innerHTML = '';
   const root = el(`<div class="editor">
@@ -78,37 +86,97 @@ export async function openEditor(app, s, me) {
 
   const draftMat = new THREE.LineBasicMaterial({ color: '#1f6feb', depthTest: false });
   const draft = new THREE.Group();
-  draft.renderOrder = 11;
   viewer.scene.add(draft);
   let wireDraft = [];
 
+  // Eklem tutamaçları
+  const handles = new THREE.Group();
+  viewer.scene.add(handles);
+  const hGeo = new THREE.SphereGeometry(1, 14, 10);
+  const hMat = new THREE.MeshBasicMaterial({ color: '#1f6feb', depthTest: false, transparent: true, opacity: 0.9 });
+  const hMatSel = new THREE.MeshBasicMaterial({ color: '#f2a516', depthTest: false });
+  const hMatSup = new THREE.MeshBasicMaterial({ color: '#c0392b', depthTest: false, transparent: true, opacity: 0.9 });
+
+  function renderHandles() {
+    handles.clear();
+    if (!JOINT_MODES.has(mode.kind)) return;
+    sculpt.wires.forEach((w, wi) => {
+      w.points.forEach((p, pi) => {
+        const m = new THREE.Mesh(hGeo, wi === selectedWire ? hMatSel : w.kind === 'support' ? hMatSup : hMat);
+        m.position.set(p[0], p[1], p[2]);
+        m.scale.setScalar(wi === selectedWire ? 0.03 : 0.024);
+        m.renderOrder = 20;
+        m.userData = { w: wi, i: pi };
+        handles.add(m);
+      });
+    });
+  }
+
+  // Oran kılavuzu (7,5 baş)
+  const guide = new THREE.Group();
+  viewer.scene.add(guide);
+  function label(text) {
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 64;
+    const x = c.getContext('2d');
+    x.font = '600 28px system-ui, sans-serif';
+    x.fillStyle = '#7a2f12';
+    x.textAlign = 'right';
+    x.textBaseline = 'middle';
+    x.fillText(text, 248, 32);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
+    sp.scale.set(0.4, 0.1, 1);
+    sp.renderOrder = 15;
+    return sp;
+  }
+  function renderGuide() {
+    guide.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); });
+    guide.clear();
+    if (!set.guide) return;
+    let top = -1;
+    sculpt.wires.forEach((w) => { if (w.kind !== 'support') w.points.forEach((p) => (top = Math.max(top, p[1]))); });
+    if (top <= -0.9) top = 0.85;
+    const head = (top + 1) / 7.5;
+    const mat = new THREE.LineDashedMaterial({ color: '#b4603a', dashSize: 0.03, gapSize: 0.02, depthTest: false, transparent: true, opacity: 0.8 });
+    CANON.forEach(([h, name]) => {
+      const y = top - h * head;
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.7, y, 0), new THREE.Vector3(0.7, y, 0)]);
+      const l = new THREE.Line(g, mat);
+      l.computeLineDistances();
+      guide.add(l);
+      const sp = label(`${String(h).replace('.', ',')} · ${name}`);
+      sp.position.set(-0.92, y, 0);
+      guide.add(sp);
+    });
+    const rg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.72, top, 0), new THREE.Vector3(-0.72, -1, 0)]);
+    guide.add(new THREE.Line(rg, new THREE.LineBasicMaterial({ color: '#b4603a', depthTest: false })));
+    guide.children.forEach((c) => (c.renderOrder = 14));
+  }
+
   // ---------- Adım yönetimi ----------
-  function needsAutoStage() {
-    return !ops.some((o) => CLAY_OPS.has(o.type)) && !ops.some((o) => o.type === 'stage');
-  }
-  function autoStage() {
-    if (needsAutoStage()) ops.push({ type: 'stage', name: 'İskelet tamamlandı', thumb: viewer.thumbnail(200), t: Date.now() });
-  }
   function pushOp(op, alreadyApplied = false) {
     op.t = Date.now();
-    if (CLAY_OPS.has(op.type) && !alreadyApplied) autoStage();
     if (!alreadyApplied) sculpt.applyOp(op);
     ops.push(op);
     redo.length = 0;
-    markChanged();
+    afterChange();
   }
-  function markChanged() {
+  function afterChange() {
     changed = true;
-    statsDirty = true;
+    stageIdx = currentStageIndex(ops);
+    if (selectedWire >= sculpt.wires.length) selectedWire = -1;
+    renderHandles();
+    renderGuide();
     updateStatus();
-    if (tab === 'asamalar') renderSide();
     renderSteps();
+    renderProps();
+    if (tab === 'kayit' || tab === 'iskelet') renderSide();
   }
   function undo() {
-    if (ops.length <= MIN_OPS) return toast('İskelet adımı geri alınamaz; şablonu İskelet sekmesinden değiştirebilirsin.');
+    if (ops.length <= MIN_OPS) return toast('Başlangıç iskeleti geri alınamaz. İskelet bölümünden telleri düzenleyebilir ya da yeni şablon seçebilirsin.');
     redo.push(ops.pop());
     sculpt.applyAll(ops);
-    markChanged();
+    afterChange();
     renderSide();
   }
   function redoOp() {
@@ -117,14 +185,22 @@ export async function openEditor(app, s, me) {
     sculpt.applyOp(op);
     ops.push(op);
     sculpt.update();
-    changed = true; statsDirty = true; updateStatus(); renderSide(); renderSteps();
+    afterChange();
+    renderSide();
   }
 
+  function cleanThumb(size) {
+    const hidden = [handles.visible, guide.visible, cursor.visible, draft.visible];
+    handles.visible = guide.visible = cursor.visible = draft.visible = false;
+    const t = viewer.thumbnail(size);
+    [handles.visible, guide.visible, cursor.visible, draft.visible] = hidden;
+    return t;
+  }
   async function save(silent = false) {
     s.name = $('.ed-name').value.trim() || 'Adsız heykel';
     s.ops = ops;
     s.updatedAt = Date.now();
-    s.thumbnail = viewer.thumbnail(320);
+    s.thumbnail = cleanThumb(320);
     await db.put('sculptures', s);
     changed = false;
     updateStatus();
@@ -136,6 +212,28 @@ export async function openEditor(app, s, me) {
     $('[data-redo]').disabled = !redo.length;
   }
 
+  // ---------- Aşamalar ----------
+  function stageDefaults(st) {
+    if (st.tool && TOOLS[st.tool]) { if (st.r) set.r = st.r; setMode({ kind: 'brush', tool: st.tool }); }
+    else if (st.tool && SHAPES[st.tool]) setMode({ kind: 'shape', shape: st.tool });
+    else setMode({ kind: 'orbit' });
+  }
+  function completeStage() {
+    const st = PRO_STAGES[stageIdx];
+    if (!st) return;
+    pushOp({ type: 'stage', stageId: st.id, name: st.name, note: s.stageNotes[st.id] || '', checks: (s.checks[st.id] || []).slice(), thumb: cleanThumb(220) });
+    toast(`“${st.name}” tamamlandı`);
+    if (stageIdx < PRO_STAGES.length) goStage(stageIdx);
+    else { viewStage = PRO_STAGES.length - 1; renderAll(); }
+  }
+  function goStage(i) {
+    viewStage = Math.max(0, Math.min(PRO_STAGES.length - 1, i));
+    const st = PRO_STAGES[viewStage];
+    tab = st.tab;
+    stageDefaults(st);
+    renderAll();
+  }
+
   // ---------- Mod ----------
   function setMode(m) {
     if (mode.kind === 'wire' && m.kind !== 'wire') { wireDraft = []; renderDraft(); }
@@ -143,10 +241,15 @@ export async function openEditor(app, s, me) {
     cursor.visible = false;
     vp.querySelector('.mode-banner')?.remove();
     const banners = {
-      wire: () => `🖊 Tel çiziliyor: <b data-n>${wireDraft.length}</b> nokta · modele ya da boşluğa tıkla`,
-      removeWire: () => '✂ Silmek istediğin tele tıkla',
+      wire: () => `🖊 Tel çiziliyor: <b data-n>${wireDraft.length}</b> nokta · tele ya da boşluğa tıkla`,
+      joint: () => '✥ Mavi eklemleri sürükle · tele tıklayınca tel seçilir',
+      insertJoint: () => '＋ Yeni eklem için tel üzerine tıkla',
+      deleteJoint: () => '− Silinecek ekleme tıkla',
+      removeWire: () => '✂ Silmek istediğin tele ya da kelebeğe tıkla',
+      support: () => '🔩 Destek demirinin bağlanacağı noktaya (bel / kalça) tıkla',
+      butterfly: () => '🦋 Kelebeğin bağlanacağı tele tıkla',
       shape: () => `${SHAPES[mode.shape].icon} ${SHAPES[mode.shape].name}: modele tıklayarak yerleştir`,
-      brush: () => `${TOOLS[mode.tool].icon} ${TOOLS[mode.tool].name} · sürükleyerek çalış, boşlukta sürükle = döndür`,
+      brush: () => `${TOOLS[mode.tool].icon} ${TOOLS[mode.tool].name} · model üzerinde sürükle, boşlukta sürükle = döndür`,
     };
     if (banners[m.kind]) {
       const b = el(`<div class="mode-banner"><span>${banners[m.kind]()}</span></div>`);
@@ -161,11 +264,12 @@ export async function openEditor(app, s, me) {
       vp.append(b);
     }
     viewer.canvas.style.cursor = m.kind === 'orbit' ? 'grab' : 'crosshair';
+    renderHandles();
   }
 
   function finishWire() {
     if (wireDraft.length < 2) return toast('Bir tel için en az 2 nokta gerekli');
-    pushOp({ type: 'wire', points: wireDraft.map((p) => [r3(p.x), r3(p.y), r3(p.z)]), radius: set.wireR });
+    pushOp({ type: 'wire', points: wireDraft.map((p) => [r3(p.x), r3(p.y), r3(p.z)]), radius: set.wireR, twisted: set.twisted });
     wireDraft = [];
     renderDraft();
     toast('Tel eklendi');
@@ -176,8 +280,7 @@ export async function openEditor(app, s, me) {
     draft.children.forEach((c) => c.geometry?.dispose());
     draft.clear();
     if (wireDraft.length) {
-      const g = new THREE.BufferGeometry().setFromPoints(wireDraft);
-      const line = new THREE.Line(g, draftMat);
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(wireDraft), draftMat);
       line.renderOrder = 11;
       draft.add(line);
       const dot = new THREE.SphereGeometry(0.022, 10, 8);
@@ -205,68 +308,128 @@ export async function openEditor(app, s, me) {
       if (h) best = { ...h, kind: 'clay' };
     }
     const objs = [];
-    if (armature) objs.push(...sculpt.armatureGroup.children);
+    if (armature && sculpt.armatureGroup.visible) objs.push(sculpt.armatureGroup);
     if (base) objs.push(sculpt.base);
-    const hits = raycaster.intersectObjects(objs, false);
+    const hits = raycaster.intersectObjects(objs, true);
     if (hits.length && (!best || hits[0].distance < best.distance)) {
       const h = hits[0];
       const isBase = h.object === sculpt.base;
-      const n = isBase ? new THREE.Vector3(0, 1, 0) : h.face.normal.clone().transformDirection(h.object.matrixWorld);
+      const n = isBase || !h.face ? new THREE.Vector3(0, 1, 0) : h.face.normal.clone().transformDirection(h.object.matrixWorld);
       const point = h.point.clone();
       if (isBase) point.y = Math.max(point.y, -0.97);
-      best = { point, normal: n, distance: h.distance, kind: isBase ? 'base' : 'wire', wireIndex: h.object.userData.wireIndex };
+      const ud = h.object.userData || {};
+      best = { point, normal: n, distance: h.distance, kind: isBase ? 'base' : ud.kind || 'wire', wireIndex: ud.wireIndex, butterflyIndex: ud.butterflyIndex };
     }
     return best;
   }
-  function planePoint(e) {
+  function planeAt(point, e) {
     setRay(e);
     const n = new THREE.Vector3();
     viewer.camera.getWorldDirection(n);
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, viewer.controls.target);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, point);
     const p = new THREE.Vector3();
     return raycaster.ray.intersectPlane(plane, p) ? p : null;
   }
   const clampBox = (p) => p.set(Math.max(-0.95, Math.min(0.95, p.x)), Math.max(-0.98, Math.min(0.95, p.y)), Math.max(-0.95, Math.min(0.95, p.z)));
 
-  let stroke = null, last = null, consumed = false;
+  // Tel üzerindeki bir noktanın hangi iki eklem arasında olduğunu bulur
+  function nearestSegment(points, p) {
+    let best = 1, bd = Infinity;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    const seg = new THREE.Line3();
+    for (let i = 0; i < points.length - 1; i++) {
+      seg.set(a.fromArray(points[i]), b.fromArray(points[i + 1]));
+      seg.closestPointToPoint(p, true, c);
+      const d = c.distanceTo(p);
+      if (d < bd) { bd = d; best = i + 1; }
+    }
+    return best;
+  }
+
+  let stroke = null, last = null, consumed = false, drag = null;
   function strokePoint(p) {
     const q = new THREE.Vector3(r3(p.x), r3(p.y), r3(p.z));
     stroke.pts.push([q.x, q.y, q.z]);
     sculpt.brush(stroke.tool, q, stroke.r, stroke.s);
     if (stroke.sym) sculpt.brush(stroke.tool, new THREE.Vector3(-q.x, q.y, q.z), stroke.r, stroke.s);
   }
+  function handleHit(e) {
+    setRay(e);
+    const h = raycaster.intersectObjects(handles.children, false);
+    return h.length ? h[0].object.userData : null;
+  }
 
   const onDown = (e) => {
     if (e.button !== 0) return;
     consumed = false;
-    if (mode.kind === 'brush') {
+    const k = mode.kind;
+    if (k === 'brush') {
       const h = hitTest(e, { base: mode.tool === 'ekle' });
       if (!h) return;
-      autoStage();
       stroke = { type: 'stroke', tool: mode.tool, r: set.r, s: set.s, sym: set.sym, pts: [] };
       strokePoint(h.point);
       last = h.point.clone();
       consumed = true;
-    } else if (mode.kind === 'shape') {
+    } else if (k === 'shape') {
       const h = hitTest(e);
-      const p = h ? h.point : planePoint(e);
+      const p = h ? h.point : planeAt(viewer.controls.target, e);
       if (!p) return;
       clampBox(p);
       const n = h ? h.normal : viewer.camera.position.clone().sub(p).normalize();
       pushOp({ type: 'shape', shape: mode.shape, c: [r3(p.x), r3(p.y), r3(p.z)], n: [r3(n.x), r3(n.y), r3(n.z)], size: set.shapeSize, sym: set.sym });
       consumed = true;
-    } else if (mode.kind === 'wire') {
+    } else if (k === 'wire') {
       const h = hitTest(e, { clay: false });
-      const p = h ? h.point : planePoint(e);
+      const p = h ? h.point : planeAt(viewer.controls.target, e);
       if (!p) return;
       wireDraft.push(clampBox(p.clone()));
       renderDraft();
       consumed = true;
-    } else if (mode.kind === 'removeWire') {
+    } else if (k === 'joint' || k === 'deleteJoint') {
+      const hh = handleHit(e);
+      if (hh) {
+        if (k === 'deleteJoint') {
+          if (sculpt.wires[hh.w].points.length <= 2) toast('Bir telde en az 2 eklem kalmalı. Teli silmek için “Tel sil”i kullan.');
+          else pushOp({ type: 'deleteJoint', w: hh.w, i: hh.i });
+        } else {
+          if (selectedWire !== hh.w) { selectedWire = hh.w; renderSide(); }
+          drag = { w: hh.w, i: hh.i, start: new THREE.Vector3(...sculpt.wires[hh.w].points[hh.i]), moved: false };
+          renderHandles();
+        }
+        consumed = true;
+      } else {
+        const h = hitTest(e, { clay: false, base: false });
+        if (h?.kind === 'wire') { selectedWire = h.wireIndex; renderHandles(); renderSide(); consumed = true; }
+      }
+    } else if (k === 'insertJoint') {
       const h = hitTest(e, { clay: false, base: false });
       if (h?.kind === 'wire') {
-        pushOp({ type: 'removeWire', index: h.wireIndex });
-        toast('Tel çıkarıldı');
+        const w = sculpt.wires[h.wireIndex];
+        const i = nearestSegment(w.points, h.point);
+        selectedWire = h.wireIndex;
+        pushOp({ type: 'insertJoint', w: h.wireIndex, i, p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)] });
+      }
+      consumed = true;
+    } else if (k === 'removeWire') {
+      const h = hitTest(e, { clay: false, base: false });
+      if (h?.kind === 'butterfly') { pushOp({ type: 'removeButterfly', index: h.butterflyIndex }); toast('Kelebek çıkarıldı'); }
+      else if (h?.kind === 'wire') { selectedWire = -1; pushOp({ type: 'removeWire', index: h.wireIndex }); toast('Tel çıkarıldı'); }
+      consumed = true;
+    } else if (k === 'support') {
+      const h = hitTest(e, { base: false });
+      if (h) {
+        pushOp({ type: 'support', attach: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], radius: 0.026 });
+        toast('Destek demiri kuruldu');
+        setMode({ kind: 'orbit' });
+        renderSide();
+      }
+      consumed = true;
+    } else if (k === 'butterfly') {
+      const h = hitTest(e, { clay: false, base: false });
+      if (h?.kind === 'wire') {
+        const n = h.normal.clone();
+        if (Math.abs(n.y) > 0.9) n.set(0, 0, 1);
+        pushOp({ type: 'butterfly', p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], n: [r3(n.x), r3(n.y), r3(n.z)] });
       }
       consumed = true;
     }
@@ -276,6 +439,17 @@ export async function openEditor(app, s, me) {
     }
   };
   const onMove = (e) => {
+    if (drag) {
+      const p = planeAt(drag.start, e);
+      if (!p) return;
+      clampBox(p);
+      sculpt.wires[drag.w].points[drag.i] = [r3(p.x), r3(p.y), r3(p.z)];
+      drag.moved = true;
+      sculpt.rebuildArmature();
+      renderHandles();
+      if (set.guide) renderGuide();
+      return;
+    }
     if (stroke) {
       const h = hitTest(e, { base: stroke.tool === 'ekle' });
       if (h) {
@@ -298,6 +472,10 @@ export async function openEditor(app, s, me) {
     }
   };
   const onUp = () => {
+    if (drag) {
+      if (drag.moved) pushOp({ type: 'moveJoint', w: drag.w, i: drag.i, p: sculpt.wires[drag.w].points[drag.i].slice() }, true);
+      drag = null;
+    }
     if (stroke) {
       if (stroke.pts.length) pushOp(stroke, true);
       stroke = null;
@@ -335,25 +513,27 @@ export async function openEditor(app, s, me) {
     rail.innerHTML = '';
     TABS.forEach((t) => {
       const b = el(`<button class="${tab === t.id ? 'active' : ''}"><span class="ic">${t.ic}</span>${t.label}</button>`);
-      b.onclick = () => { tab = t.id; if (!(t.id === 'aletler' && mode.kind === 'brush') && !(t.id === 'sekil' && mode.kind === 'shape')) setMode({ kind: 'orbit' }); renderAll(); };
+      b.onclick = () => {
+        tab = t.id;
+        const keep = (t.id === 'aletler' && mode.kind === 'brush') || (t.id === 'sekil' && mode.kind === 'shape') || (t.id === 'iskelet' && mode.kind !== 'brush' && mode.kind !== 'shape');
+        if (!keep) setMode({ kind: 'orbit' });
+        renderAll();
+      };
       rail.append(b);
     });
   }
   function renderSteps() {
     steps.innerHTML = '';
-    const has = (f) => ops.some(f);
-    const done = {
-      iskelet: sculpt.wires.length > 0,
-      kil: has((o) => o.type === 'clayType'),
-      sekil: has((o) => o.type === 'shape' || o.type === 'wrap'),
-      aletler: has((o) => o.type === 'stroke'),
-      asamalar: has((o) => o.type === 'stage' && o.name !== 'İskelet tamamlandı'),
-    };
-    TABS.forEach((t, i) => {
-      const b = el(`<button class="step ${tab === t.id ? 'active' : done[t.id] ? 'done' : ''}"><span class="num">${done[t.id] && tab !== t.id ? '✓' : i + 1}</span>${t.step.replace(/^\d\. /, '')}</button>`);
-      b.onclick = () => { tab = t.id; setMode({ kind: 'orbit' }); renderAll(); };
+    PRO_STAGES.forEach((st, i) => {
+      const done = i < stageIdx;
+      const cls = i === viewStage ? 'active' : done ? 'done' : '';
+      const b = el(`<button class="step ${cls}" title="${esc(st.name)}"><span class="num">${done && i !== viewStage ? '✓' : i + 1}</span>${esc(st.short)}</button>`);
+      b.onclick = () => goStage(i);
       steps.append(b);
     });
+    const tg = el(`<button class="btn sm stage-toggle">Aşama kartı</button>`);
+    tg.onclick = () => props.classList.toggle('show');
+    steps.append(tg);
   }
 
   function slider(label, key, min, max, stepv, fmt = (v) => v, onChange) {
@@ -368,50 +548,89 @@ export async function openEditor(app, s, me) {
     w.querySelector('input').onchange = (e) => { set[key] = e.target.checked; onChange?.(); };
     return w;
   }
-  const cm = (v) => (v * (s.realHeightCm / 2)).toFixed(1) + ' cm';
+  const scaleCm = () => s.realHeightCm / 2;
+  const cm = (v) => (v * scaleCm()).toFixed(1) + ' cm';
+  const mm = (r) => '⌀ ' + (r * 2 * scaleCm() * 10).toFixed(1) + ' mm';
+  const modeBtn = (label, kind) => {
+    const b = el(`<button class="btn sm ${mode.kind === kind ? 'primary' : ''}">${label}</button>`);
+    b.onclick = () => { setMode(mode.kind === kind ? { kind: 'orbit' } : { kind }); renderSide(); };
+    return b;
+  };
+  const sub = (t) => el(`<div class="small muted" style="margin:4px 0 6px;font-weight:700;letter-spacing:.02em">${t}</div>`);
 
   function renderSide() {
     side.innerHTML = '';
     if (tab === 'iskelet') {
-      side.append(el(`<div><h3>1. İskelet (armatür)</h3><div class="hint">Gerçek heykelde olduğu gibi önce tel iskeleti kur. Kil bu iskeletin üzerine eklenir ve onu taşır. Bir şablon seç, sonra istersen kendi tellerini çiz.</div></div>`));
-      side.append(el(`<div class="small muted" style="margin-bottom:6px;font-weight:600">Şablonlar</div>`));
+      side.append(el(`<div><h3>İskelet (armatür)</h3><div class="hint">Profesyonel atölyedeki gibi: önce kaideye destek demiri, sonra alüminyum armatür teli, sonra kelebekler. İskeleti şablondan başlatabilir ya da tel tel kendin kurabilirsin; her eklemi sürükleyerek ayarla.</div></div>`));
+
+      side.append(sub('ELLE KURMA VE AYAR'));
+      const g1 = el(`<div class="row" style="margin-bottom:8px"></div>`);
+      g1.append(modeBtn('🖊 Tel çiz', 'wire'), modeBtn('✥ Eklemleri düzenle', 'joint'));
+      const g2 = el(`<div class="row" style="margin-bottom:8px"></div>`);
+      g2.append(modeBtn('＋ Eklem ekle', 'insertJoint'), modeBtn('− Eklem sil', 'deleteJoint'), modeBtn('✂ Tel sil', 'removeWire'));
+      const g3 = el(`<div class="row" style="margin-bottom:12px"></div>`);
+      g3.append(modeBtn('🔩 Destek demiri ekle', 'support'), modeBtn('🦋 Kelebek bağla', 'butterfly'));
+      side.append(g1, g2, g3);
+
+      const w = sculpt.wires[selectedWire];
+      if (w) {
+        const box = el(`<div class="card" style="padding:12px;margin-bottom:12px;box-shadow:none">
+          <div class="row between"><b>${w.kind === 'support' ? 'Destek demiri' : 'Seçili tel'} #${selectedWire + 1}</b><span class="small muted">${w.points.length} eklem</span></div></div>`);
+        const sl = el(`<div class="slider" style="margin:8px 0 6px"><div class="row"><span>Kalınlık</span><span data-v>${mm(w.radius)}</span></div>
+          <input type="range" min="0.006" max="0.045" step="0.002" value="${w.radius}"></div>`);
+        const inp = sl.querySelector('input');
+        inp.oninput = () => (sl.querySelector('[data-v]').textContent = mm(+inp.value));
+        inp.onchange = () => pushOp({ type: 'wireProp', w: selectedWire, radius: +inp.value });
+        box.append(sl);
+        if (w.kind !== 'support') {
+          const tw = el(`<label class="check"><input type="checkbox" ${w.twisted ? 'checked' : ''}> Çift bükümlü tel (daha sağlam)</label>`);
+          tw.querySelector('input').onchange = (e) => pushOp({ type: 'wireProp', w: selectedWire, twisted: e.target.checked });
+          box.append(tw);
+        }
+        side.append(box);
+      } else if (JOINT_MODES.has(mode.kind)) {
+        side.append(el(`<div class="hint">Bir tele ya da eklemine tıklayarak teli seç; kalınlığını ve bükümünü buradan ayarlayabilirsin.</div>`));
+      }
+
+      side.append(slider('Yeni tel kalınlığı', 'wireR', 0.006, 0.04, 0.002, (v) => mm(v)));
+      side.append(check('Yeni teller çift bükümlü olsun', 'twisted'));
+      side.append(el(`<div class="hint">Tel çizerken: tele ya da boşluğa tıklayarak bükülme noktaları ekle; boşluktaki noktalar ekrana paralel düzleme yerleşir. Bitirmek için çift tıkla ya da <b>Enter</b>. Derinlik için görünümü çevirip eklemleri yandan sürükle.</div>`));
+      side.append(check('Oran kılavuzu (7,5 baş kanonu)', 'guide', renderGuide));
+      side.append(check('Röntgen görünümü (kilin içini gör)', 'xray', () => sculpt.setXray(set.xray)));
+
+      side.append(el(`<div class="divider"></div>`));
+      side.append(sub('TEL MALZEMESİ'));
+      const ml = el(`<div class="mat-list"></div>`);
+      Object.entries(WIRES).forEach(([k, wr]) => {
+        const b = el(`<button class="mat ${sculpt.wireType === k ? 'active' : ''}"><span class="ball" style="background:${wr.color}"></span><div><b>${wr.name}</b><span>${wr.desc}</span></div></button>`);
+        b.onclick = () => { if (sculpt.wireType !== k) pushOp({ type: 'wireType', wire: k }); };
+        ml.append(b);
+      });
+      side.append(ml);
+
+      side.append(sub('İLK KİL TABAKASI'));
+      side.append(slider('Sarma kalınlığı', 'wrap', 0.02, 0.15, 0.005, cm));
+      const wrapB = el(`<button class="btn sm primary" style="width:100%;margin-bottom:12px">🟤 İskeleti kille sar</button>`);
+      wrapB.onclick = () => { pushOp({ type: 'wrap', thick: set.wrap }); toast('İskelet kille sarıldı'); };
+      side.append(wrapB);
+
+      side.append(el(`<div class="divider"></div>`));
+      side.append(sub('ŞABLONDAN BAŞLAT'));
+      side.append(el(`<div class="hint">Şablon seçmek mevcut telleri ve kelebekleri değiştirir; destek demiri kalır.</div>`));
       const tiles = el(`<div class="tiles"></div>`);
       Object.entries(PRESETS).forEach(([k, p]) => {
         const t = el(`<button class="tile"><span class="ic">${{ bos: '│', insan: '🧍', bust: '👤', hayvan: '🐕', spiral: '🌀', el: '✋' }[k] || '◇'}</span>${esc(p.name)}</button>`);
         t.title = p.desc;
         t.onclick = async () => {
-          if (ops.some((o) => CLAY_OPS.has(o.type)) && !(await confirmBox('İskeleti değiştirmek mevcut telleri kaldırır (kil yerinde kalır). Devam edilsin mi?', 'Değiştir'))) return;
-          pushOp({ type: 'armature', preset: k, radius: set.wireR, wireType: sculpt.wireType });
+          if (!(await confirmBox(`İskelet “${p.name}” şablonuyla değiştirilsin mi? (Kil yerinde kalır, Geri ile geri alınabilir.)`, 'Değiştir'))) return;
+          selectedWire = -1;
+          pushOp({ type: 'armature', preset: k, radius: set.wireR, wireType: sculpt.wireType, twisted: set.twisted });
         };
         tiles.append(t);
       });
       side.append(tiles);
-      side.append(el(`<div class="small muted" style="margin-bottom:6px;font-weight:600">Tel malzemesi</div>`));
-      const ml = el(`<div class="mat-list"></div>`);
-      Object.entries(WIRES).forEach(([k, w]) => {
-        const b = el(`<button class="mat ${sculpt.wireType === k ? 'active' : ''}"><span class="ball" style="background:${w.color}"></span><div><b>${w.name}</b><span>${w.desc}</span></div></button>`);
-        b.onclick = () => { if (sculpt.wireType !== k) { pushOp({ type: 'wireType', wire: k }); renderSide(); } };
-        ml.append(b);
-      });
-      side.append(ml);
-      side.append(slider('Yeni tel kalınlığı', 'wireR', 0.006, 0.04, 0.002, (v) => '⌀ ' + (v * 2 * (s.realHeightCm / 2) * 10).toFixed(1) + ' mm'));
-      const row = el(`<div class="row" style="margin-bottom:12px"></div>`);
-      const draw = el(`<button class="btn sm ${mode.kind === 'wire' ? 'primary' : ''}">🖊 Tel çiz</button>`);
-      draw.onclick = () => { setMode({ kind: 'wire' }); renderSide(); };
-      const rem = el(`<button class="btn sm ${mode.kind === 'removeWire' ? 'primary' : ''}">✂ Tel sil</button>`);
-      rem.onclick = () => { setMode({ kind: 'removeWire' }); renderSide(); };
-      row.append(draw, rem);
-      side.append(row);
-      side.append(el(`<div class="hint">Tel çizerken: mevcut tele ya da boşluğa tıklayarak bükülme noktaları ekle. Bitirmek için çift tıkla ya da <b>Enter</b>. Boşluktaki noktalar ekrana paralel düzleme yerleşir; farklı açılardan çizmek için görünümü döndür.</div>`));
-      side.append(el(`<div class="divider"></div>`));
-      side.append(el(`<div class="small muted" style="margin-bottom:6px;font-weight:600">İlk kil katmanı</div>`));
-      side.append(slider('Sarma kalınlığı', 'wrap', 0.02, 0.15, 0.005, cm));
-      const wrapB = el(`<button class="btn sm primary" style="width:100%;margin-bottom:12px">🟤 İskeleti kille sar</button>`);
-      wrapB.onclick = () => { pushOp({ type: 'wrap', thick: set.wrap }); toast('İskelet kille sarıldı'); };
-      side.append(wrapB);
-      side.append(check('Röntgen görünümü (kilin içini gör)', 'xray', () => sculpt.setXray(set.xray)));
     } else if (tab === 'kil') {
-      side.append(el(`<div><h3>2. Kil türü</h3><div class="hint">Kil türü heykelin rengini, yüzeyini ve tahmini ağırlığını belirler. Gerçek heykel taslağı yapıyorsan atölyede kullanacağın kili seç.</div></div>`));
+      side.append(el(`<div><h3>Kil türü</h3><div class="hint">Kil türü heykelin rengini, yüzeyini ve tahmini ağırlığını belirler. Döküm yapılacaksa genelde plastilin ya da balmumu, fırınlanacaksa su bazlı kil kullanılır.</div></div>`));
       const ml = el(`<div class="mat-list"></div>`);
       Object.entries(CLAYS).forEach(([k, c]) => {
         const b = el(`<button class="mat ${sculpt.clayType === k ? 'active' : ''}"><span class="ball" style="background:${c.color}"></span><div><b>${c.name}</b><span>${c.desc} · ${c.density} g/cm³</span></div></button>`);
@@ -419,11 +638,8 @@ export async function openEditor(app, s, me) {
         ml.append(b);
       });
       side.append(ml);
-      const next = el(`<button class="btn primary" style="width:100%">Kaba forma geç →</button>`);
-      next.onclick = () => { tab = 'sekil'; renderAll(); };
-      side.append(next);
     } else if (tab === 'sekil') {
-      side.append(el(`<div><h3>3. Kil ekle</h3><div class="hint">Bir kil parçası seç ve modelin (ya da kaidenin) üzerine tıkla. Parçalar yüzeye yapışır; kaba formu böyle oluştur.</div></div>`));
+      side.append(el(`<div><h3>Kil ekle (kaba kütle)</h3><div class="hint">Bir kil parçası seç ve modelin ya da kaidenin üzerine tıkla. Parçalar yüzeye yapışır; büyük kütleleri (göğüs, leğen, baş) böyle kur.</div></div>`));
       const tiles = el(`<div class="tiles"></div>`);
       Object.entries(SHAPES).forEach(([k, sh]) => {
         const t = el(`<button class="tile ${mode.kind === 'shape' && mode.shape === k ? 'active' : ''}"><span class="ic">${sh.icon}</span>${sh.name}</button>`);
@@ -433,8 +649,9 @@ export async function openEditor(app, s, me) {
       side.append(tiles);
       side.append(slider('Parça boyutu', 'shapeSize', 0.03, 0.4, 0.01, cm));
       side.append(check('X ekseninde simetrik (X)', 'sym'));
+      side.append(check('Silüet kontrolü', 'sil', applySil));
     } else if (tab === 'aletler') {
-      side.append(el(`<div><h3>4. Modelleme aletleri</h3><div class="hint">Model üzerinde sürükle. Boşlukta sürüklersen görünüm döner; sağ tık ile kaydır, tekerlek ile yakınlaş. <b>[</b> <b>]</b> fırça boyutu, <b>X</b> simetri.</div></div>`));
+      side.append(el(`<div><h3>Modelleme aletleri</h3><div class="hint">Model üzerinde sürükle. Boşlukta sürüklersen görünüm döner; sağ tık ile kaydır, tekerlek ile yakınlaş. <b>[</b> <b>]</b> fırça boyutu, <b>X</b> simetri.</div></div>`));
       const tiles = el(`<div class="tiles"></div>`);
       Object.entries(TOOLS).forEach(([k, t]) => {
         const b = el(`<button class="tile ${mode.kind === 'brush' && mode.tool === k ? 'active' : ''}"><span class="ic">${t.icon}</span>${t.name}<small>${t.desc}</small></button>`);
@@ -445,30 +662,38 @@ export async function openEditor(app, s, me) {
       side.append(slider('Fırça boyutu', 'r', 0.02, 0.3, 0.005, cm, () => cursor.visible && cursor.scale.setScalar(set.r)));
       side.append(slider('Güç', 's', 0.05, 1, 0.05, (v) => Math.round(v * 100) + '%'));
       side.append(check('X ekseninde simetrik (X)', 'sym'));
+      side.append(check('Silüet kontrolü (formu siyah görerek oku)', 'sil', applySil));
       side.append(check('Röntgen görünümü', 'xray', () => sculpt.setXray(set.xray)));
+      side.append(check('Oran kılavuzu', 'guide', renderGuide));
       side.append(el(`<div class="divider"></div>`));
       const clr = el(`<button class="btn sm danger" style="width:100%">Tüm kili temizle</button>`);
       clr.onclick = async () => { if (await confirmBox('Tüm kil kaldırılsın mı? (İskelet kalır, Geri ile geri alınabilir.)', 'Temizle')) pushOp({ type: 'clearClay' }); };
       side.append(clr);
-    } else if (tab === 'asamalar') {
-      side.append(el(`<div><h3>5. Yapım aşamaları</h3><div class="hint">Yaptığın her adım otomatik kaydedilir. Önemli anları isimlendirerek aşama olarak işaretle; sonra heykelin nasıl yapıldığını baştan izleyebilirsin.</div></div>`));
-      const form = el(`<div class="row" style="margin-bottom:12px"><input class="input grow" placeholder="ör. Kaba form bitti" style="width:auto"><button class="btn sm primary">📍 İşaretle</button></div>`);
-      form.querySelector('button').onclick = () => {
-        const name = form.querySelector('input').value.trim() || `Aşama ${ops.filter((o) => o.type === 'stage').length + 1}`;
-        pushOp({ type: 'stage', name, thumb: viewer.thumbnail(200) });
-        toast('Aşama kaydedildi');
-      };
-      side.append(form);
-      const play = el(`<button class="btn" style="width:100%;margin-bottom:14px">▶ Yapımını baştan izle</button>`);
+    } else if (tab === 'kayit') {
+      side.append(el(`<div><h3>Yapım kaydı</h3><div class="hint">Her hareketin otomatik kaydedilir. Tamamlanan her profesyonel aşama, notu ve fotoğrafıyla bir bölüm olur. Ara anları da kaydedebilirsin.</div></div>`));
+      const play = el(`<button class="btn primary" style="width:100%;margin-bottom:12px">▶ Yapımını baştan izle</button>`);
       play.onclick = async () => { await save(true); location.hash = '#izle-' + s.id; };
       side.append(play);
+      const form = el(`<div class="row" style="margin-bottom:14px"><input class="input grow" placeholder="Ara kayıt adı, ör. Yüz ilk deneme" style="width:auto"><button class="btn sm">📍 Kaydet</button></div>`);
+      form.querySelector('button').onclick = () => {
+        const name = form.querySelector('input').value.trim() || 'Ara kayıt';
+        pushOp({ type: 'stage', name, thumb: cleanThumb(200) });
+        toast('Ara kayıt eklendi');
+      };
+      side.append(form);
       const list = el(`<div class="stage-list"></div>`);
-      const stages = ops.map((o, i) => [o, i]).filter(([o]) => o.type === 'stage');
-      if (!stages.length) list.append(el(`<div class="empty small">Henüz aşama yok.</div>`));
-      stages.forEach(([o, i]) => list.append(el(`<div class="stage-item"><img src="${o.thumb || ''}" alt=""><div><div class="t">${esc(o.name)}</div><div class="small muted">${i + 1}. adım · ${new Date(o.t).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}</div></div></div>`)));
+      let prevT = ops[0]?.t || s.createdAt;
+      const marks = ops.map((o, i) => [o, i]).filter(([o]) => o.type === 'stage');
+      if (!marks.length) list.append(el(`<div class="empty small">Henüz tamamlanan aşama yok. Aşama kartından ilerle.</div>`));
+      marks.forEach(([o, i]) => {
+        const dur = o.stageId && o.t && prevT ? duration(o.t - prevT) : '';
+        if (o.stageId) prevT = o.t;
+        list.append(el(`<div class="stage-item"><img src="${o.thumb || ''}" alt=""><div style="min-width:0"><div class="t">${o.stageId ? '✅ ' : '📍 '}${esc(o.name)}</div>
+          <div class="small muted">${i + 1}. adım${dur ? ' · ' + dur : ''}</div>${o.note ? `<div class="small" style="white-space:pre-wrap">${esc(o.note)}</div>` : ''}</div></div>`));
+      });
       side.append(list);
       side.append(el(`<div class="divider"></div>`));
-      side.append(el(`<div class="small muted" style="margin-bottom:6px;font-weight:600">Son adımlar (${ops.length} toplam)</div>`));
+      side.append(sub(`SON ADIMLAR (${ops.length} TOPLAM)`));
       const hist = el(`<div class="history"></div>`);
       ops.slice(-40).forEach((o) => hist.append(el(`<div>${esc(describeOp(o))}</div>`)));
       side.append(hist);
@@ -476,20 +701,74 @@ export async function openEditor(app, s, me) {
     }
   }
 
+  function applySil() {
+    sculpt.setSilhouette(set.sil);
+    viewer.setSilhouette(set.sil);
+    sculpt.base.material.color.set(set.sil ? '#111111' : '#6b4a2f');
+  }
+
+  // ---------- Sağ panel: aşama kartı + malzeme ----------
   let statsDirty = true;
   function renderProps() {
     props.innerHTML = '';
+    const st = PRO_STAGES[viewStage];
+    const isCurrent = viewStage === stageIdx;
+    const isDone = viewStage < stageIdx;
+    const allDone = stageIdx >= PRO_STAGES.length;
+    const checks = s.checks[st.id] || (s.checks[st.id] = st.checklist.map(() => false));
+    const card = el(`<div class="stage-card">
+      <div class="small muted" style="font-weight:700">AŞAMA ${viewStage + 1} / ${PRO_STAGES.length}${isDone ? ' · TAMAMLANDI' : isCurrent ? ' · ŞU AN' : ' · SIRADA'}</div>
+      <h3 style="margin:4px 0 6px">${esc(st.name)}</h3>
+      <p class="small" style="margin:0 0 10px;line-height:1.5">${esc(st.desc)}</p>
+      <div class="small muted" style="font-weight:700;margin-bottom:4px">KONTROL LİSTESİ</div>
+      <div data-checks></div>
+      <div class="small muted" style="font-weight:700;margin:10px 0 4px">USTA İPUÇLARI</div>
+      <ul class="small" style="margin:0 0 10px;padding-left:18px;line-height:1.5">${st.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      <div class="small muted" style="font-weight:700;margin-bottom:4px">AŞAMA NOTU</div>
+      <textarea class="input" rows="2" placeholder="Bu aşamada neye dikkat ettin? Ölçüler, kararlar…" data-note></textarea>
+      <div data-actions style="margin-top:10px"></div>
+    </div>`);
+    const cl = card.querySelector('[data-checks]');
+    st.checklist.forEach((t, i) => {
+      const c = el(`<label class="check small" style="margin-bottom:6px;align-items:flex-start"><input type="checkbox" ${checks[i] ? 'checked' : ''} style="margin-top:2px"> <span>${esc(t)}</span></label>`);
+      c.querySelector('input').onchange = (e) => { checks[i] = e.target.checked; changed = true; updateStatus(); renderProps(); };
+      cl.append(c);
+    });
+    const note = card.querySelector('[data-note]');
+    note.value = s.stageNotes[st.id] || '';
+    note.oninput = () => { s.stageNotes[st.id] = note.value; changed = true; updateStatus(); };
+    const act = card.querySelector('[data-actions]');
+    if (isCurrent && !allDone) {
+      const done = checks.filter(Boolean).length;
+      const b = el(`<button class="btn primary" style="width:100%;white-space:normal">✓ Aşamayı tamamla${viewStage < PRO_STAGES.length - 1 ? ' → ' + esc(PRO_STAGES[viewStage + 1].short) : ''}</button>`);
+      b.onclick = async () => {
+        if (done < st.checklist.length && !(await confirmBox(`Kontrol listesinde ${st.checklist.length - done} madde işaretlenmedi. Yine de aşamayı tamamlamak istiyor musun?`, 'Tamamla'))) return;
+        completeStage();
+      };
+      act.append(b, el(`<div class="small muted" style="margin-top:6px">${done}/${st.checklist.length} madde işaretli. Tamamlayınca bu anın fotoğrafı ve notun kayda geçer.</div>`));
+    } else if (isDone) {
+      act.append(el(`<div class="small" style="color:var(--ok);font-weight:600">✓ Bu aşama tamamlandı. Gerekirse yine de üzerinde çalışabilirsin.</div>`));
+      if (!allDone) {
+        const g = el(`<button class="btn sm" style="margin-top:8px">Şu anki aşamaya git → ${esc(PRO_STAGES[stageIdx].short)}</button>`);
+        g.onclick = () => goStage(stageIdx);
+        act.append(g);
+      }
+    } else if (allDone) {
+      act.append(el(`<div class="small" style="color:var(--ok);font-weight:600">🎉 Tüm aşamalar tamamlandı.</div>`));
+    } else {
+      act.append(el(`<div class="small muted">Önce “${esc(PRO_STAGES[stageIdx].name)}” aşamasını tamamla. Bu aşamanın aletlerini şimdiden kullanabilirsin.</div>`));
+    }
+    props.append(card);
     props.append(el(`<div>
+      <div class="divider"></div>
       <h3>Malzeme tahmini</h3>
       <p class="small muted" style="margin-top:0">${s.realHeightCm} cm yüksekliğinde gerçek heykel için</p>
       <div data-stats></div>
       <div class="divider"></div>
-      <h3>Bilgi</h3>
-      <div class="stat"><span>Tür</span><b>${s.kind === 'taslak' ? 'Gerçek heykel taslağı' : 'Dijital heykel'}</b></div>
-      <div class="stat"><span>Toplam adım</span><b data-opcount>${ops.length}</b></div>
-      <div class="divider"></div>
       <div class="small muted" style="line-height:1.6"><b>Kısayollar</b><br>Ctrl+Z geri · Ctrl+Y ileri · Ctrl+S kaydet<br>[ ] fırça boyutu · X simetri · Esc çık</div>
     </div>`));
+    statsDirty = true;
+    refreshStats();
   }
   function refreshStats() {
     if (!statsDirty) return;
@@ -503,10 +782,9 @@ export async function openEditor(app, s, me) {
       <div class="stat"><span>${esc(WIRES[sculpt.wireType].name)}</span><b>${st.wireLenM.toFixed(2)} m</b></div>
       <div class="stat"><span>Tel kalınlığı</span><b>⌀ ${st.wireDiamMm.toFixed(1)} mm</b></div>
       <div class="stat"><span>Tel ağırlığı</span><b>${Math.round(st.wireMassG)} g</b></div>
-      ${st.size ? `<div class="stat"><span>Boyut (G×Y×D)</span><b>${st.size.x.toFixed(0)}×${st.size.y.toFixed(0)}×${st.size.z.toFixed(0)} cm</b></div>` : ''}
-      <div class="stat"><span>Üçgen sayısı</span><b>${st.triangles.toLocaleString('tr-TR')}</b></div>`;
-    const oc = props.querySelector('[data-opcount]');
-    if (oc) oc.textContent = ops.length;
+      ${st.supportLenCm ? `<div class="stat"><span>Destek demiri</span><b>${Math.round(st.supportLenCm)} cm</b></div>` : ''}
+      ${st.butterflies ? `<div class="stat"><span>Kelebek</span><b>${st.butterflies} adet</b></div>` : ''}
+      ${st.size ? `<div class="stat"><span>Boyut (G×Y×D)</span><b>${st.size.x.toFixed(0)}×${st.size.y.toFixed(0)}×${st.size.z.toFixed(0)} cm</b></div>` : ''}`;
   }
   const statsTimer = setInterval(refreshStats, 1200);
 
@@ -515,8 +793,6 @@ export async function openEditor(app, s, me) {
     renderSteps();
     renderSide();
     renderProps();
-    statsDirty = true;
-    refreshStats();
     updateStatus();
   }
 
@@ -573,7 +849,7 @@ export async function openEditor(app, s, me) {
       body: `<p class="small muted" style="margin-top:0">Heykelin kil yüzeyi <b>STL</b> dosyası olarak indirilir. Cura, PrusaSlicer, Bambu Studio gibi dilimleme programlarında açabilirsin. Z ekseni yukarı, taban z=0'dadır.</p>
         <div class="field"><label>Baskı yüksekliği (mm)</label><input class="input" type="number" name="h" min="10" max="1000" value="${defH}"></div>
         <label class="check"><input type="checkbox" name="base"> Kaideyi de ekle</label>
-        <label class="check"><input type="checkbox" name="arm"> İskeleti (telleri) de ekle <span class="small muted">— kilin dışına taşan tel varsa</span></label>
+        <label class="check"><input type="checkbox" name="arm"> İskeleti (telleri) de ekle <span class="small muted">· kilin dışına taşan tel varsa</span></label>
         <div class="hint small muted" style="margin-top:8px">Üçgen sayısı: ${st.triangles.toLocaleString('tr-TR')}. Daha pürüzsüz bir baskı için önce <b>Yumuşat</b> aletini kullan.</div>`,
       actions: [{ label: 'Vazgeç' }, {
         label: 'STL indir', primary: true, onClick: async (ct) => {
@@ -591,12 +867,13 @@ export async function openEditor(app, s, me) {
     });
   }
 
+  // Başlangıç
+  stageDefaults(PRO_STAGES[viewStage]);
+  if (stageIdx <= 2) set.guide = true;
+  renderGuide();
   renderAll();
-  setMode({ kind: tab === 'aletler' ? 'brush' : 'orbit', tool: 'ekle' });
-  if (tab === 'aletler') renderSide();
-  updateStatus();
 
-  const autosave = setInterval(() => { if (changed && !stroke) save(true); }, 30000);
+  const autosave = setInterval(() => { if (changed && !stroke && !drag) save(true); }, 30000);
   const beforeUnload = (e) => { if (changed) { e.preventDefault(); e.returnValue = ''; } };
   window.addEventListener('beforeunload', beforeUnload);
 
@@ -609,4 +886,12 @@ export async function openEditor(app, s, me) {
     window.removeEventListener('beforeunload', beforeUnload);
     viewer.dispose();
   };
+}
+
+function duration(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return '1 dk’dan az';
+  if (m < 60) return m + ' dk';
+  const h = Math.floor(m / 60);
+  return h + ' sa ' + (m % 60) + ' dk';
 }

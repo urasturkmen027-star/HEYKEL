@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { MarchingCubes } from 'three/addons/MarchingCubes.js';
 import { CLAYS, WIRES } from './materials.js';
-import { PRESETS, wireGeometry, samplePoints, wireLength, makeWireMaterial } from './armature.js';
+import { PRESETS, wireGeometry, samplePoints, wireLength, makeWireMaterial, twistedGeometries, supportPoints } from './armature.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const ISO = 0.5;
@@ -45,6 +45,7 @@ export class Sculpture {
   reset() {
     this.mc.field.fill(0);
     this.wires = [];
+    this.butterflies = [];
     this.wireType = 'aluminyum';
     this.wireRadius = 0.016;
     this.setClay('terrakota');
@@ -55,7 +56,7 @@ export class Sculpture {
   setClay(key) {
     this.clayType = CLAYS[key] ? key : 'terrakota';
     const c = CLAYS[this.clayType];
-    this.clayMaterial.color.set(c.color);
+    this.clayMaterial.color.set(this.silhouette ? '#111111' : c.color);
     this.clayMaterial.roughness = c.roughness;
   }
 
@@ -68,24 +69,65 @@ export class Sculpture {
 
   // ---------- İskelet ----------
   rebuildArmature() {
-    this.armatureGroup.children.forEach((m) => m.geometry.dispose());
+    this.armatureGroup.traverse((m) => m.geometry?.dispose());
     this.armatureGroup.clear();
     const mat = makeWireMaterial(WIRES[this.wireType]);
+    const steel = makeWireMaterial(WIRES.demir);
+    const wood = new THREE.MeshStandardMaterial({ color: '#a07a4f', roughness: 0.9 });
+    const tie = makeWireMaterial(WIRES.bakir);
+    const add = (geo, m, wireIndex, kind = 'wire') => {
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.castShadow = true;
+      mesh.userData = { wireIndex, kind };
+      this.armatureGroup.add(mesh);
+      return mesh;
+    };
     this.wires.forEach((w, i) => {
-      const g = wireGeometry(w.points, w.radius);
-      if (!g) return;
-      const m = new THREE.Mesh(g, mat);
-      m.castShadow = true;
-      m.userData.wireIndex = i;
-      this.armatureGroup.add(m);
-      // Uç noktalara küçük bağlantı topları
-      [w.points[0], w.points[w.points.length - 1]].forEach((p) => {
-        const s = new THREE.Mesh(new THREE.SphereGeometry(w.radius * 1.6, 10, 8), mat);
-        s.position.set(p[0], p[1], p[2]);
-        s.userData.wireIndex = i;
-        this.armatureGroup.add(s);
+      if (w.points.length < 2) return;
+      const isSupport = w.kind === 'support';
+      const m = isSupport ? steel : mat;
+      if (w.twisted && !isSupport) {
+        twistedGeometries(w.points, w.radius).forEach((g) => add(g, m, i));
+        add(wireGeometry(w.points, w.radius * 0.9), new THREE.MeshBasicMaterial({ visible: false }), i); // seçim için
+      } else {
+        add(wireGeometry(w.points, w.radius), m, i);
+      }
+      const ends = [w.points[0], w.points[w.points.length - 1]];
+      ends.forEach((p, k) => {
+        if (isSupport && k === 0) {
+          // Kaideye vidalı flanş
+          const f = add(new THREE.CylinderGeometry(w.radius * 3.2, w.radius * 3.6, 0.03, 20), steel, i);
+          f.position.set(p[0], -0.985, p[2]);
+        } else {
+          const sph = add(new THREE.SphereGeometry(w.radius * 1.5, 10, 8), m, i);
+          sph.position.set(p[0], p[1], p[2]);
+        }
       });
     });
+    // Kelebekler: tele bağlı küçük tahta çarpılar; büyük kil kütlelerini taşır
+    this.butterflies.forEach((b, i) => {
+      const g = new THREE.Group();
+      const stick = new THREE.BoxGeometry(0.09, 0.012, 0.012);
+      const s1 = new THREE.Mesh(stick, wood), s2 = new THREE.Mesh(stick, wood);
+      s1.rotation.z = Math.PI / 4; s2.rotation.z = -Math.PI / 4;
+      [s1, s2].forEach((x) => { x.castShadow = true; x.userData = { butterflyIndex: i, kind: 'butterfly' }; });
+      const n = new THREE.Vector3(...b.n).normalize();
+      const off = 0.05;
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, off, 6), tie);
+      t.position.set(0, 0, -off / 2); t.rotation.x = Math.PI / 2;
+      t.userData = { butterflyIndex: i, kind: 'butterfly' };
+      g.add(s1, s2, t);
+      g.position.set(...b.p).addScaledVector(n, off);
+      g.lookAt(g.position.clone().add(n));
+      this.armatureGroup.add(g);
+    });
+  }
+
+  setSilhouette(on) {
+    this.clayMaterial.color.set(on ? '#111111' : CLAYS[this.clayType].color);
+    this.clayMaterial.roughness = on ? 1 : CLAYS[this.clayType].roughness;
+    this.clayMaterial.emissive?.set('#000000');
+    this.silhouette = on;
   }
 
   // ---------- Alan yardımcıları ----------
@@ -197,6 +239,31 @@ export class Sculpture {
       this.dirty = true;
       return;
     }
+    if (tool === 'duzle') {
+      // Rende: yüzeyi bu noktadaki teğet düzleme yaklaştırır (planları bulmak için)
+      const nrm = this.normalAt(center);
+      const band = this.cell * 1.2;
+      this.forEachCell(c, r, (q, x, y, z, d2) => {
+        const w = (1 - d2 / r2) ** 2;
+        const sd = (x - c.x) * nrm.x + (y - c.y) * nrm.y + (z - c.z) * nrm.z;
+        const target = Math.min(1, Math.max(0, ISO - sd / (2 * band)));
+        f[q] += (target - f[q]) * Math.min(1, s) * w * 0.6;
+      });
+      this.dirty = true;
+      return;
+    }
+    if (tool === 'doku') {
+      // Doku: tarak / sünger izi gibi küçük, tekrarlanabilir pürüzler
+      this.forEachCell(c, r, (q, x, y, z, d2) => {
+        const w = (1 - d2 / r2) ** 2;
+        let h = (q * 2654435761) >>> 0;
+        h = ((h ^ (h >>> 15)) * 2246822519) >>> 0;
+        const rnd = (h & 0xffff) / 0xffff - 0.5;
+        f[q] = Math.min(1, Math.max(0, f[q] + rnd * s * 0.5 * w));
+      });
+      this.dirty = true;
+      return;
+    }
     const amt = s * 0.35;
     this.forEachCell(c, r, (q, x, y, z, d2) => {
       const w = (1 - d2 / r2) ** 2;
@@ -260,6 +327,7 @@ export class Sculpture {
   // Telin çevresini kille sarar.
   wrap(thick) {
     for (const w of this.wires) {
+      if (w.kind === 'support') continue;
       const pts = samplePoints(w.points, this.cell * 0.7);
       for (const p of pts) {
         this.addSDF(p, thick, (x, y, z) => Math.hypot(x - p.x, y - p.y, z - p.z) - thick);
@@ -274,12 +342,50 @@ export class Sculpture {
         const preset = PRESETS[op.preset] || PRESETS.bos;
         if (op.wireType) this.wireType = op.wireType;
         this.wireRadius = op.radius || this.wireRadius;
-        this.wires = preset.wires().map((points) => ({ points, radius: this.wireRadius }));
+        const supports = this.wires.filter((w) => w.kind === 'support');
+        this.wires = [...supports, ...preset.wires().map((points) => ({ points, radius: this.wireRadius, twisted: !!op.twisted }))];
+        this.butterflies = [];
         this.rebuildArmature();
         break;
       }
       case 'wire':
-        this.wires.push({ points: op.points, radius: op.radius || this.wireRadius });
+        this.wires.push({ points: op.points.map((p) => p.slice()), radius: op.radius || this.wireRadius, twisted: !!op.twisted });
+        this.rebuildArmature();
+        break;
+      case 'moveJoint': {
+        const w = this.wires[op.w];
+        if (w && w.points[op.i]) { w.points[op.i] = op.p.slice(); this.rebuildArmature(); }
+        break;
+      }
+      case 'insertJoint': {
+        const w = this.wires[op.w];
+        if (w) { w.points.splice(op.i, 0, op.p.slice()); this.rebuildArmature(); }
+        break;
+      }
+      case 'deleteJoint': {
+        const w = this.wires[op.w];
+        if (w && w.points.length > 2) { w.points.splice(op.i, 1); this.rebuildArmature(); }
+        break;
+      }
+      case 'wireProp': {
+        const w = this.wires[op.w];
+        if (w) {
+          if (op.radius != null) w.radius = op.radius;
+          if (op.twisted != null) w.twisted = op.twisted;
+          this.rebuildArmature();
+        }
+        break;
+      }
+      case 'support':
+        this.wires.push({ points: supportPoints(op.attach), radius: op.radius || 0.026, kind: 'support' });
+        this.rebuildArmature();
+        break;
+      case 'butterfly':
+        this.butterflies.push({ p: op.p.slice(), n: op.n.slice() });
+        this.rebuildArmature();
+        break;
+      case 'removeButterfly':
+        this.butterflies.splice(op.index, 1);
         this.rebuildArmature();
         break;
       case 'removeWire':
@@ -344,10 +450,11 @@ export class Sculpture {
 
   armatureGeometries() {
     const list = [];
-    this.armatureGroup.children.forEach((m) => {
-      m.updateMatrix();
+    this.group.updateMatrixWorld(true);
+    this.armatureGroup.traverse((m) => {
+      if (!m.isMesh || m.material.visible === false) return;
       const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-      g.applyMatrix4(m.matrix);
+      g.applyMatrix4(m.matrixWorld);
       list.push(g);
     });
     return list;
@@ -371,9 +478,13 @@ export class Sculpture {
     const clay = CLAYS[this.clayType];
     const wire = WIRES[this.wireType];
     const volCm3 = vol * k ** 3;
-    let lenLocal = 0;
-    this.wires.forEach((w) => (lenLocal += wireLength(w.points)));
-    const wireDiamMm = this.wireRadius * 2 * k * 10;
+    let lenLocal = 0, supLocal = 0;
+    this.wires.forEach((w) => {
+      const l = wireLength(w.points);
+      if (w.kind === 'support') supLocal += l; else lenLocal += l * (w.twisted ? 2 : 1);
+    });
+    const mainWire = this.wires.find((w) => w.kind !== 'support');
+    const wireDiamMm = (mainWire ? mainWire.radius : this.wireRadius) * 2 * k * 10;
     const wireLenCm = lenLocal * k;
     const wireMassG = Math.PI * (wireDiamMm / 20) ** 2 * wireLenCm * wire.density;
     g.dispose();
@@ -384,6 +495,8 @@ export class Sculpture {
       wireLenM: wireLenCm / 100,
       wireDiamMm,
       wireMassG,
+      supportLenCm: supLocal * k,
+      butterflies: this.butterflies.length,
       size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).multiplyScalar(k),
     };
   }

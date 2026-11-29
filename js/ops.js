@@ -15,7 +15,14 @@ export function describeOp(op) {
     case 'shape': return `${SHAPES[op.shape]?.name || 'Şekil'} eklendi${op.sym ? ' (simetrik)' : ''}`;
     case 'stroke': return `${TOOLS[op.tool]?.name || op.tool} fırçası${op.sym ? ' (simetrik)' : ''}`;
     case 'clearClay': return 'Tüm kil temizlendi';
-    case 'stage': return `📍 Aşama: ${op.name}`;
+    case 'stage': return op.stageId ? `✅ Aşama tamamlandı: ${op.name}` : `📍 Ara kayıt: ${op.name}`;
+    case 'moveJoint': return 'Eklem ayarlandı';
+    case 'insertJoint': return 'Tele eklem noktası eklendi';
+    case 'deleteJoint': return 'Eklem noktası silindi';
+    case 'wireProp': return op.twisted != null ? (op.twisted ? 'Tel çift bükümlü yapıldı' : 'Tel tekli yapıldı') : 'Tel kalınlığı değiştirildi';
+    case 'support': return 'Destek demiri kuruldu';
+    case 'butterfly': return 'Kelebek bağlandı';
+    case 'removeButterfly': return 'Kelebek çıkarıldı';
     default: return op.type;
   }
 }
