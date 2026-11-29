@@ -265,7 +265,7 @@ export async function openEditor(app, s, me) {
     cursor.visible = false;
     vp.querySelector('.mode-banner')?.remove();
     const banners = {
-      wire: () => `🖊 Tel çiziliyor: <b data-n>${wireDraft.length}</b> nokta · tele ya da boşluğa tıkla`,
+      wire: () => `🖊 Tel çiz: <b data-n>${wireDraft.length}</b> nokta · tıkla = nokta, sürükle = döndür, sağ tık = son noktayı sil`,
       joint: () => '✥ Mavi eklemleri sürükle · tele tıklayınca tel seçilir',
       insertJoint: () => '＋ Yeni eklem için tel üzerine tıkla',
       deleteJoint: () => '− Silinecek ekleme tıkla',
@@ -298,7 +298,8 @@ export async function openEditor(app, s, me) {
     wireDraft = [];
     renderDraft();
     toast('Tel eklendi');
-    setMode({ kind: 'wire' });
+    setMode({ kind: 'orbit' });
+    renderSide();
   }
 
   function renderDraft() {
@@ -384,31 +385,66 @@ export async function openEditor(app, s, me) {
     return h.length ? h[0].object.userData : null;
   }
 
-  const onDown = (e) => {
-    if (e.button !== 0) return;
-    consumed = false;
-    const k = mode.kind;
-    if (k === 'brush') {
-      const h = hitTest(e, { base: mode.tool === 'ekle' });
-      if (!h) return;
-      stroke = { type: 'stroke', tool: mode.tool, r: set.r, s: set.s, sym: set.sym, pts: [] };
-      strokePoint(h.point);
-      last = h.point.clone();
-      consumed = true;
-    } else if (k === 'shape') {
+  // Tıklama ile çalışan modlar: kısa tıklama = işlem, sürükleme = görünümü döndür
+  const CLICK_MODES = new Set(['shape', 'wire', 'insertJoint', 'removeWire', 'support', 'butterfly']);
+  let pending = null;
+
+  function doClick(e, k) {
+    if (k === 'shape') {
       const h = hitTest(e);
       const p = h ? h.point : planeAt(viewer.controls.target, e);
       if (!p) return;
       clampBox(p);
       const n = h ? h.normal : viewer.camera.position.clone().sub(p).normalize();
       pushOp({ type: 'shape', shape: mode.shape, c: [r3(p.x), r3(p.y), r3(p.z)], n: [r3(n.x), r3(n.y), r3(n.z)], size: set.shapeSize, sym: set.sym });
-      consumed = true;
     } else if (k === 'wire') {
       const h = hitTest(e, { clay: false });
       const p = h ? h.point : planeAt(viewer.controls.target, e);
       if (!p) return;
       wireDraft.push(clampBox(p.clone()));
       renderDraft();
+    } else if (k === 'insertJoint') {
+      const h = hitTest(e, { clay: false, base: false });
+      if (h?.kind !== 'wire') return toast('Eklem eklemek için bir telin üzerine tıkla');
+      const w = sculpt.wires[h.wireIndex];
+      selectedWire = h.wireIndex;
+      pushOp({ type: 'insertJoint', w: h.wireIndex, i: nearestSegment(w.points, h.point), p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)] });
+    } else if (k === 'removeWire') {
+      const h = hitTest(e, { clay: false, base: false });
+      if (h?.kind === 'butterfly') { pushOp({ type: 'removeButterfly', index: h.butterflyIndex }); toast('Kelebek çıkarıldı'); }
+      else if (h?.kind === 'wire') { selectedWire = -1; pushOp({ type: 'removeWire', index: h.wireIndex }); toast('Tel çıkarıldı'); }
+      else return toast('Silmek için bir tele ya da kelebeğe tıkla');
+      setMode({ kind: 'orbit' }); renderSide();
+    } else if (k === 'support') {
+      const h = hitTest(e, { base: false });
+      if (!h) return toast('Destek demiri için iskeletin bel noktasına tıkla');
+      pushOp({ type: 'support', attach: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], radius: 0.026 });
+      toast('Destek demiri kuruldu');
+      setMode({ kind: 'orbit' }); renderSide();
+    } else if (k === 'butterfly') {
+      const h = hitTest(e, { clay: false, base: false });
+      if (h?.kind !== 'wire') return toast('Kelebek için bir telin üzerine tıkla');
+      const n = h.normal.clone();
+      if (Math.abs(n.y) > 0.9) n.set(0, 0, 1);
+      pushOp({ type: 'butterfly', p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], n: [r3(n.x), r3(n.y), r3(n.z)] });
+    }
+  }
+
+  const onDown = (e) => {
+    if (e.button !== 0 || e.target !== viewer.canvas) return; // düğmelere basmak sahneyi etkilemez
+    consumed = false;
+    pending = null;
+    const k = mode.kind;
+    if (CLICK_MODES.has(k)) {
+      pending = { x: e.clientX, y: e.clientY, t: performance.now(), kind: k };
+      return; // görünüm döndürme serbest; işlem bırakınca yapılır
+    }
+    if (k === 'brush') {
+      const h = hitTest(e, { base: mode.tool === 'ekle' });
+      if (!h) return;
+      stroke = { type: 'stroke', tool: mode.tool, r: set.r, s: set.s, sym: set.sym, pts: [] };
+      strokePoint(h.point);
+      last = h.point.clone();
       consumed = true;
     } else if (k === 'joint' || k === 'deleteJoint' || (k === 'orbit' && tab === 'iskelet')) {
       const hh = handleHit(e);
@@ -426,37 +462,6 @@ export async function openEditor(app, s, me) {
         const h = hitTest(e, { clay: false, base: false });
         if (h?.kind === 'wire' && h.wireIndex !== selectedWire) { selectedWire = h.wireIndex; renderHandles(); renderSide(); }
       }
-    } else if (k === 'insertJoint') {
-      const h = hitTest(e, { clay: false, base: false });
-      if (h?.kind === 'wire') {
-        const w = sculpt.wires[h.wireIndex];
-        const i = nearestSegment(w.points, h.point);
-        selectedWire = h.wireIndex;
-        pushOp({ type: 'insertJoint', w: h.wireIndex, i, p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)] });
-      }
-      consumed = true;
-    } else if (k === 'removeWire') {
-      const h = hitTest(e, { clay: false, base: false });
-      if (h?.kind === 'butterfly') { pushOp({ type: 'removeButterfly', index: h.butterflyIndex }); toast('Kelebek çıkarıldı'); }
-      else if (h?.kind === 'wire') { selectedWire = -1; pushOp({ type: 'removeWire', index: h.wireIndex }); toast('Tel çıkarıldı'); }
-      consumed = true;
-    } else if (k === 'support') {
-      const h = hitTest(e, { base: false });
-      if (h) {
-        pushOp({ type: 'support', attach: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], radius: 0.026 });
-        toast('Destek demiri kuruldu');
-        setMode({ kind: 'orbit' });
-        renderSide();
-      }
-      consumed = true;
-    } else if (k === 'butterfly') {
-      const h = hitTest(e, { clay: false, base: false });
-      if (h?.kind === 'wire') {
-        const n = h.normal.clone();
-        if (Math.abs(n.y) > 0.9) n.set(0, 0, 1);
-        pushOp({ type: 'butterfly', p: [r3(h.point.x), r3(h.point.y), r3(h.point.z)], n: [r3(n.x), r3(n.y), r3(n.z)] });
-      }
-      consumed = true;
     }
     if (consumed) {
       viewer.controls.enabled = false;
@@ -503,7 +508,13 @@ export async function openEditor(app, s, me) {
       }
     }
   }
-  const onUp = () => {
+  const onUp = (e) => {
+    if (pending) {
+      const p = pending;
+      pending = null;
+      const moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
+      if (moved < 6 && performance.now() - p.t < 600 && mode.kind === p.kind) doClick(e, p.kind);
+    }
     if (drag) {
       if (drag.moved) pushOp({ type: 'moveJoint', w: drag.w, i: drag.i, p: sculpt.wires[drag.w].points[drag.i].slice() }, true);
       drag = null;
@@ -524,7 +535,18 @@ export async function openEditor(app, s, me) {
   vp.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   vp.addEventListener('pointerleave', () => { if (!stroke) cursor.visible = false; });
-  vp.addEventListener('dblclick', () => { if (mode.kind === 'wire' && wireDraft.length >= 2) finishWire(); });
+  vp.addEventListener('dblclick', (e) => {
+    if (e.target !== viewer.canvas || mode.kind !== 'wire') return;
+    // Çift tıklamanın ikinci tıklaması aynı yere fazladan nokta koyar: onu at
+    const n = wireDraft.length;
+    if (n >= 2 && wireDraft[n - 1].distanceTo(wireDraft[n - 2]) < 0.03) { wireDraft.pop(); renderDraft(); }
+    if (wireDraft.length >= 2) finishWire();
+  });
+  // Sağ tık: açık modu kapat (tel çizerken son noktayı geri al)
+  vp.addEventListener('contextmenu', (e) => {
+    if (e.target !== viewer.canvas) return;
+    if (mode.kind === 'wire' && wireDraft.length) { e.preventDefault(); wireDraft.pop(); renderDraft(); }
+  });
 
   const onKey = (e) => {
     if (e.target.matches('input, textarea, select')) return;
