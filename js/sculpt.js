@@ -1,0 +1,422 @@
+// Heykel modeli: iskelet + kil.
+// Kil, 3B bir yoğunluk alanı (voxel) olarak tutulur ve "marching cubes" ile
+// yüzeye çevrilir. Heykel üzerindeki her işlem bir "op" (adım) olarak kaydedilir;
+// böylece yapım aşamaları baştan sona tekrar oynatılabilir.
+import * as THREE from 'three';
+import { MarchingCubes } from 'three/addons/MarchingCubes.js';
+import { CLAYS, WIRES } from './materials.js';
+import { PRESETS, wireGeometry, samplePoints, wireLength, makeWireMaterial } from './armature.js';
+
+const UP = new THREE.Vector3(0, 1, 0);
+const ISO = 0.5;
+
+export class Sculpture {
+  constructor(resolution = 88) {
+    this.res = resolution;
+    this.group = new THREE.Group();
+
+    this.clayMaterial = new THREE.MeshStandardMaterial({ color: '#b4603a', roughness: 0.85, metalness: 0 });
+    this.mc = new MarchingCubes(resolution, this.clayMaterial, false, false, 260000);
+    this.mc.isolation = ISO;
+    this.mc.frustumCulled = false;
+    this.mc.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.8);
+    this.mc.castShadow = true;
+    this.mc.receiveShadow = true;
+    this.group.add(this.mc);
+
+    this.armatureGroup = new THREE.Group();
+    this.group.add(this.armatureGroup);
+
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.72, 0.78, 0.1, 48),
+      new THREE.MeshStandardMaterial({ color: '#6b4a2f', roughness: 0.7 })
+    );
+    base.position.y = -1.05;
+    base.receiveShadow = true;
+    base.castShadow = true;
+    this.base = base;
+    this.group.add(base);
+
+    this.cell = 2 / resolution;
+    this.half = resolution / 2;
+    this.reset();
+  }
+
+  reset() {
+    this.mc.field.fill(0);
+    this.wires = [];
+    this.wireType = 'aluminyum';
+    this.wireRadius = 0.016;
+    this.setClay('terrakota');
+    this.rebuildArmature();
+    this.dirty = true;
+  }
+
+  setClay(key) {
+    this.clayType = CLAYS[key] ? key : 'terrakota';
+    const c = CLAYS[this.clayType];
+    this.clayMaterial.color.set(c.color);
+    this.clayMaterial.roughness = c.roughness;
+  }
+
+  setXray(on) {
+    this.clayMaterial.transparent = on;
+    this.clayMaterial.opacity = on ? 0.35 : 1;
+    this.clayMaterial.depthWrite = !on;
+    this.clayMaterial.needsUpdate = true;
+  }
+
+  // ---------- İskelet ----------
+  rebuildArmature() {
+    this.armatureGroup.children.forEach((m) => m.geometry.dispose());
+    this.armatureGroup.clear();
+    const mat = makeWireMaterial(WIRES[this.wireType]);
+    this.wires.forEach((w, i) => {
+      const g = wireGeometry(w.points, w.radius);
+      if (!g) return;
+      const m = new THREE.Mesh(g, mat);
+      m.castShadow = true;
+      m.userData.wireIndex = i;
+      this.armatureGroup.add(m);
+      // Uç noktalara küçük bağlantı topları
+      [w.points[0], w.points[w.points.length - 1]].forEach((p) => {
+        const s = new THREE.Mesh(new THREE.SphereGeometry(w.radius * 1.6, 10, 8), mat);
+        s.position.set(p[0], p[1], p[2]);
+        s.userData.wireIndex = i;
+        this.armatureGroup.add(s);
+      });
+    });
+  }
+
+  // ---------- Alan yardımcıları ----------
+  idx(i, j, k) {
+    return i + j * this.res + k * this.res * this.res;
+  }
+
+  // Yerel koordinattaki yoğunluk (üç doğrusal aradeğerleme)
+  sample(x, y, z) {
+    const h = this.half, n = this.res;
+    const gx = x * h + h, gy = y * h + h, gz = z * h + h;
+    const i = Math.floor(gx), j = Math.floor(gy), k = Math.floor(gz);
+    if (i < 0 || j < 0 || k < 0 || i >= n - 1 || j >= n - 1 || k >= n - 1) return 0;
+    const fx = gx - i, fy = gy - j, fz = gz - k;
+    const f = this.mc.field, n2 = n * n;
+    const q = i + j * n + k * n2;
+    const c00 = f[q] * (1 - fx) + f[q + 1] * fx;
+    const c10 = f[q + n] * (1 - fx) + f[q + n + 1] * fx;
+    const c01 = f[q + n2] * (1 - fx) + f[q + n2 + 1] * fx;
+    const c11 = f[q + n2 + n] * (1 - fx) + f[q + n2 + n + 1] * fx;
+    return (c00 * (1 - fy) + c10 * fy) * (1 - fz) + (c01 * (1 - fy) + c11 * fy) * fz;
+  }
+
+  normalAt(p, out = new THREE.Vector3()) {
+    const e = this.cell;
+    out.set(
+      this.sample(p.x - e, p.y, p.z) - this.sample(p.x + e, p.y, p.z),
+      this.sample(p.x, p.y - e, p.z) - this.sample(p.x, p.y + e, p.z),
+      this.sample(p.x, p.y, p.z - e) - this.sample(p.x, p.y, p.z + e)
+    );
+    if (out.lengthSq() < 1e-10) out.set(0, 0, 1);
+    return out.normalize();
+  }
+
+  // Yerel uzayda bir ışını kil yüzeyine kadar ilerletir.
+  raycastClay(origin, dir, maxDist = 8) {
+    const step = this.cell * 0.5;
+    const p = new THREE.Vector3();
+    // Kutuya giriş noktası
+    const box = new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+    const ray = new THREE.Ray(origin, dir);
+    const entry = ray.intersectBox(box, new THREE.Vector3());
+    if (!entry) return null;
+    let t = origin.distanceTo(entry);
+    let prev = 0;
+    for (; t < maxDist; t += step) {
+      p.copy(dir).multiplyScalar(t).add(origin);
+      if (Math.abs(p.x) > 1.001 || Math.abs(p.y) > 1.001 || Math.abs(p.z) > 1.001) {
+        if (t > origin.distanceTo(entry) + step) break;
+        continue;
+      }
+      const v = this.sample(p.x, p.y, p.z);
+      if (v >= ISO) {
+        // İnce ayar
+        let a = t - step, b = t;
+        for (let i = 0; i < 6; i++) {
+          const m = (a + b) / 2;
+          p.copy(dir).multiplyScalar(m).add(origin);
+          if (this.sample(p.x, p.y, p.z) >= ISO) b = m; else a = m;
+        }
+        p.copy(dir).multiplyScalar(b).add(origin);
+        return { point: p.clone(), distance: b, normal: this.normalAt(p) };
+      }
+      prev = v;
+    }
+    return null;
+  }
+
+  // Bir küre bölgesindeki hücreleri dolaşır: cb(index, x, y, z, d2)
+  forEachCell(c, r, cb) {
+    const h = this.half, n = this.res;
+    const gr = r * h;
+    const gx = c.x * h + h, gy = c.y * h + h, gz = c.z * h + h;
+    const i0 = Math.max(2, Math.floor(gx - gr)), i1 = Math.min(n - 3, Math.ceil(gx + gr));
+    const j0 = Math.max(2, Math.floor(gy - gr)), j1 = Math.min(n - 3, Math.ceil(gy + gr));
+    const k0 = Math.max(2, Math.floor(gz - gr)), k1 = Math.min(n - 3, Math.ceil(gz + gr));
+    const r2 = r * r;
+    for (let k = k0; k <= k1; k++) {
+      const z = (k - h) / h, dz = z - c.z;
+      for (let j = j0; j <= j1; j++) {
+        const y = (j - h) / h, dy = y - c.y;
+        for (let i = i0; i <= i1; i++) {
+          const x = (i - h) / h, dx = x - c.x;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 <= r2) cb(i + j * n + k * n * n, x, y, z, d2);
+        }
+      }
+    }
+  }
+
+  // ---------- Fırça ----------
+  brush(tool, center, r, s) {
+    const f = this.mc.field;
+    const n = this.res, n2 = n * n;
+    const c = center.clone();
+    const r2 = r * r;
+    if (tool === 'bastir' || tool === 'sisir') {
+      const nrm = this.normalAt(c);
+      c.addScaledVector(nrm, tool === 'bastir' ? r * 0.55 : -r * 0.45);
+    }
+    if (tool === 'yumusat') {
+      const updates = [];
+      this.forEachCell(c, r, (q, x, y, z, d2) => {
+        const w = (1 - d2 / r2) ** 2;
+        const avg = (f[q - 1] + f[q + 1] + f[q - n] + f[q + n] + f[q - n2] + f[q + n2]) / 6;
+        updates.push(q, f[q] + (avg - f[q]) * Math.min(1, s * 1.6) * w);
+      });
+      for (let i = 0; i < updates.length; i += 2) f[updates[i]] = updates[i + 1];
+      this.dirty = true;
+      return;
+    }
+    const amt = s * 0.35;
+    this.forEachCell(c, r, (q, x, y, z, d2) => {
+      const w = (1 - d2 / r2) ** 2;
+      if (tool === 'ekle' || tool === 'sisir') f[q] = Math.min(1, f[q] + amt * w);
+      else f[q] = Math.max(0, f[q] - amt * w * (tool === 'oy' ? 1.3 : 1));
+    });
+    this.dirty = true;
+  }
+
+  // Bir SDF'yi (işaretli uzaklık) alana kil olarak ekler.
+  addSDF(c, reach, sdf) {
+    const f = this.mc.field;
+    const band = this.cell * 1.2;
+    this.forEachCell(c, reach + band * 2, (q, x, y, z) => {
+      const d = sdf(x, y, z);
+      const v = Math.min(1, Math.max(0, ISO - d / (2 * band)));
+      if (v > f[q]) f[q] = v;
+    });
+    this.dirty = true;
+  }
+
+  shape(kind, c, nrm, size) {
+    const w = nrm.clone().normalize();
+    let u = new THREE.Vector3().crossVectors(UP, w);
+    if (u.lengthSq() < 1e-4) u.set(1, 0, 0);
+    u.normalize();
+    const v = new THREE.Vector3().crossVectors(w, u);
+    const local = (x, y, z) => {
+      const dx = x - c.x, dy = y - c.y, dz = z - c.z;
+      return [dx * u.x + dy * u.y + dz * u.z, dx * v.x + dy * v.y + dz * v.z, dx * w.x + dy * w.y + dz * w.z];
+    };
+    const box = (p, bx, by, bz) => {
+      const qx = Math.abs(p[0]) - bx, qy = Math.abs(p[1]) - by, qz = Math.abs(p[2]) - bz;
+      const out = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+      return out + Math.min(Math.max(qx, qy, qz), 0);
+    };
+    const s = size;
+    if (kind === 'top') this.addSDF(c, s, (x, y, z) => Math.hypot(x - c.x, y - c.y, z - c.z) - s);
+    else if (kind === 'kup') this.addSDF(c, s * 1.3, (x, y, z) => box(local(x, y, z), s * 0.7, s * 0.7, s * 0.7) - s * 0.06);
+    else if (kind === 'levha') this.addSDF(c, s * 1.5, (x, y, z) => box(local(x, y, z), s, s, s * 0.12) - s * 0.03);
+    else if (kind === 'rulo') {
+      const L = s * 1.3, R = s * 0.32;
+      this.addSDF(c, L + R, (x, y, z) => {
+        const p = local(x, y, z);
+        const t = Math.max(-L, Math.min(L, p[0]));
+        return Math.hypot(p[0] - t, p[1], p[2]) - R;
+      });
+    } else if (kind === 'koni') {
+      const H = s * 1.5, R = s * 0.65;
+      const k = Math.hypot(R, H);
+      this.addSDF(c, H + R, (x, y, z) => {
+        const p = local(x, y, z);
+        const rad = Math.hypot(p[0], p[1]);
+        const h = p[2];
+        const side = (rad * H + h * R - R * H) / k;
+        return Math.max(side, -h);
+      });
+    }
+  }
+
+  // Telin çevresini kille sarar.
+  wrap(thick) {
+    for (const w of this.wires) {
+      const pts = samplePoints(w.points, this.cell * 0.7);
+      for (const p of pts) {
+        this.addSDF(p, thick, (x, y, z) => Math.hypot(x - p.x, y - p.y, z - p.z) - thick);
+      }
+    }
+  }
+
+  // ---------- Kayıtlı adımları uygulama ----------
+  applyOp(op) {
+    switch (op.type) {
+      case 'armature': {
+        const preset = PRESETS[op.preset] || PRESETS.bos;
+        if (op.wireType) this.wireType = op.wireType;
+        this.wireRadius = op.radius || this.wireRadius;
+        this.wires = preset.wires().map((points) => ({ points, radius: this.wireRadius }));
+        this.rebuildArmature();
+        break;
+      }
+      case 'wire':
+        this.wires.push({ points: op.points, radius: op.radius || this.wireRadius });
+        this.rebuildArmature();
+        break;
+      case 'removeWire':
+        this.wires.splice(op.index, 1);
+        this.rebuildArmature();
+        break;
+      case 'wireType':
+        this.wireType = op.wire;
+        this.rebuildArmature();
+        break;
+      case 'clayType':
+        this.setClay(op.clay);
+        break;
+      case 'wrap':
+        this.wrap(op.thick);
+        break;
+      case 'shape': {
+        const c = new THREE.Vector3(...op.c), n = new THREE.Vector3(...op.n);
+        this.shape(op.shape, c, n, op.size);
+        if (op.sym) this.shape(op.shape, new THREE.Vector3(-c.x, c.y, c.z), new THREE.Vector3(-n.x, n.y, n.z), op.size);
+        break;
+      }
+      case 'stroke': {
+        const p = new THREE.Vector3();
+        for (const pt of op.pts) {
+          p.set(pt[0], pt[1], pt[2]);
+          this.brush(op.tool, p, op.r, op.s);
+          if (op.sym) this.brush(op.tool, p.set(-pt[0], pt[1], pt[2]), op.r, op.s);
+        }
+        break;
+      }
+      case 'clearClay':
+        this.mc.field.fill(0);
+        this.dirty = true;
+        break;
+      case 'stage':
+        break;
+    }
+  }
+
+  applyAll(ops, upTo = ops.length) {
+    this.reset();
+    for (let i = 0; i < upTo; i++) this.applyOp(ops[i]);
+    this.update();
+  }
+
+  update() {
+    if (!this.dirty) return;
+    this.mc.normal_cache.fill(0);
+    this.mc.update();
+    this.dirty = false;
+  }
+
+  // ---------- Ölçüm ve dışa aktarma ----------
+  clayGeometry() {
+    const count = this.mc.count;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.mc.positionArray.slice(0, count * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.mc.normalArray.slice(0, count * 3), 3));
+    return g;
+  }
+
+  armatureGeometries() {
+    const list = [];
+    this.armatureGroup.children.forEach((m) => {
+      m.updateMatrix();
+      const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(m.matrix);
+      list.push(g);
+    });
+    return list;
+  }
+
+  stats(realHeightCm = 30) {
+    const g = this.clayGeometry();
+    const pos = g.attributes.position.array;
+    let vol = 0;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    for (let i = 0; i < pos.length; i += 9) {
+      a.fromArray(pos, i); b.fromArray(pos, i + 3); c.fromArray(pos, i + 6);
+      vol += a.dot(b.cross(c)) / 6;
+    }
+    vol = Math.abs(vol);
+    const box = new THREE.Box3();
+    if (pos.length) box.setFromBufferAttribute(g.attributes.position);
+    this.wires.forEach((w) => w.points.forEach((p) => box.expandByPoint(new THREE.Vector3(...p))));
+    const h = box.isEmpty() ? 2 : Math.max(0.05, box.max.y - box.min.y);
+    const k = realHeightCm / h; // yerel birim → cm
+    const clay = CLAYS[this.clayType];
+    const wire = WIRES[this.wireType];
+    const volCm3 = vol * k ** 3;
+    let lenLocal = 0;
+    this.wires.forEach((w) => (lenLocal += wireLength(w.points)));
+    const wireDiamMm = this.wireRadius * 2 * k * 10;
+    const wireLenCm = lenLocal * k;
+    const wireMassG = Math.PI * (wireDiamMm / 20) ** 2 * wireLenCm * wire.density;
+    g.dispose();
+    return {
+      triangles: pos.length / 9,
+      volumeCm3: volCm3,
+      clayKg: (volCm3 * clay.density) / 1000,
+      wireLenM: wireLenCm / 100,
+      wireDiamMm,
+      wireMassG,
+      size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).multiplyScalar(k),
+    };
+  }
+
+  exportGeometry({ heightMm = 100, includeArmature = false, includeBase = false } = {}) {
+    const parts = [this.clayGeometry()];
+    if (includeArmature) parts.push(...this.armatureGeometries());
+    if (includeBase) {
+      this.base.updateMatrix();
+      const bg = this.base.geometry.toNonIndexed();
+      bg.applyMatrix4(this.base.matrix);
+      parts.push(bg);
+    }
+    let total = 0;
+    parts.forEach((p) => (total += p.attributes.position.count));
+    const pos = new Float32Array(total * 3);
+    let off = 0;
+    parts.forEach((p) => {
+      pos.set(p.attributes.position.array.subarray(0, p.attributes.position.count * 3), off);
+      off += p.attributes.position.count * 3;
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.computeBoundingBox();
+    const bb = g.boundingBox;
+    const h = Math.max(1e-6, bb.max.y - bb.min.y);
+    const k = heightMm / h;
+    // Yazıcı için: Z yukarı, tabanı z=0'da ortalanmış
+    const m = new THREE.Matrix4().makeTranslation(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+    g.applyMatrix4(m);
+    g.applyMatrix4(new THREE.Matrix4().makeScale(k, k, k));
+    g.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+    g.computeVertexNormals();
+    return g;
+  }
+}
