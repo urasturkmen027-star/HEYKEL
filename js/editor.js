@@ -7,7 +7,7 @@ import { Viewer } from './viewer.js';
 import { CLAYS, WIRES, TOOLS, SHAPES } from './materials.js';
 import { PRESETS } from './armature.js';
 import { describeOp, CLAY_OPS } from './ops.js';
-import { esc, el, toast, modal, confirmBox, timeAgo, LOGO, download, slug } from './ui.js';
+import { esc, el, toast, modal, confirmBox, timeAgo, LOGO, saveFile, slug } from './ui.js';
 
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const MIN_OPS = 2; // İlk iki adım (tel malzemesi + iskelet) geri alınamaz: her heykel iskeletle başlar.
@@ -31,7 +31,7 @@ export async function openEditor(app, s, me) {
   app.innerHTML = '';
   const root = el(`<div class="editor">
     <header class="topbar">
-      <a class="logo" href="#/panel" title="Panele dön">${LOGO}</a>
+      <a class="logo" href="#panel" title="Panele dön">${LOGO}</a>
       <input class="ed-name" value="${esc(s.name)}" aria-label="Heykel adı">
       <button class="btn sm ghost" data-undo title="Geri al (Ctrl+Z)">↶ Geri</button>
       <button class="btn sm ghost" data-redo title="İleri al (Ctrl+Y)">↷ İleri</button>
@@ -460,7 +460,7 @@ export async function openEditor(app, s, me) {
       };
       side.append(form);
       const play = el(`<button class="btn" style="width:100%;margin-bottom:14px">▶ Yapımını baştan izle</button>`);
-      play.onclick = async () => { await save(true); location.hash = '#/izle/' + s.id; };
+      play.onclick = async () => { await save(true); location.hash = '#izle-' + s.id; };
       side.append(play);
       const list = el(`<div class="stage-list"></div>`);
       const stages = ops.map((o, i) => [o, i]).filter(([o]) => o.type === 'stage');
@@ -524,7 +524,7 @@ export async function openEditor(app, s, me) {
   $('[data-undo]').onclick = undo;
   $('[data-redo]').onclick = redoOp;
   $('[data-save]').onclick = () => save();
-  $('[data-play]').onclick = async () => { await save(true); location.hash = '#/izle/' + s.id; };
+  $('[data-play]').onclick = async () => { await save(true); location.hash = '#izle-' + s.id; };
   $('.ed-name').onchange = () => { changed = true; updateStatus(); };
   root.querySelectorAll('[data-v]').forEach((b) => (b.onclick = () => viewer.setView(b.dataset.v)));
   $('[data-settings]').onclick = () => settingsModal();
@@ -576,16 +576,16 @@ export async function openEditor(app, s, me) {
         <label class="check"><input type="checkbox" name="arm"> İskeleti (telleri) de ekle <span class="small muted">— kilin dışına taşan tel varsa</span></label>
         <div class="hint small muted" style="margin-top:8px">Üçgen sayısı: ${st.triangles.toLocaleString('tr-TR')}. Daha pürüzsüz bir baskı için önce <b>Yumuşat</b> aletini kullan.</div>`,
       actions: [{ label: 'Vazgeç' }, {
-        label: 'STL indir', primary: true, onClick: (ct) => {
+        label: 'STL indir', primary: true, onClick: async (ct) => {
           const g = sculpt.exportGeometry({
             heightMm: Math.max(10, +ct.querySelector('[name=h]').value || defH),
             includeBase: ct.querySelector('[name=base]').checked,
             includeArmature: ct.querySelector('[name=arm]').checked,
           });
           const data = new STLExporter().parse(new THREE.Mesh(g), { binary: true });
-          download(new Blob([data], { type: 'model/stl' }), slug($('.ed-name').value) + '.stl');
           g.dispose();
-          toast('STL dosyası indirildi');
+          const saved = await saveFile(new Blob([data], { type: 'model/stl' }), slug($('.ed-name').value) + '.stl');
+          if (saved) toast(saved.endsWith('.zip') ? 'İndirildi: ' + saved + ' (içinden STL dosyasını çıkar)' : 'STL dosyası indirildi', 4000);
         },
       }],
     });

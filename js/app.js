@@ -17,10 +17,13 @@ export function go(hash) {
 async function route() {
   if (cleanup) { try { await cleanup(); } catch (e) { console.error(e); } cleanup = null; }
   me = await auth.currentUser();
-  const [page, id] = location.hash.replace(/^#\/?/, '').split('/');
+  const h = location.hash.replace(/^#\/?/, '');
+  const dash = h.indexOf('-');
+  const page = dash < 0 ? h : h.slice(0, dash);
+  const id = dash < 0 ? '' : h.slice(dash + 1);
   const p = page || (me ? 'panel' : 'giris');
-  if (!me && p !== 'giris' && p !== 'kayit') return go('#/giris');
-  if (me && (p === 'giris' || p === 'kayit')) return go('#/panel');
+  if (!me && p !== 'giris' && p !== 'kayit') return go('#giris');
+  if (me && (p === 'giris' || p === 'kayit')) return go('#panel');
   window.scrollTo(0, 0);
   try {
     if (p === 'giris' || p === 'kayit') return renderAuth(p);
@@ -31,7 +34,7 @@ async function route() {
     if (p === 'heykel') {
       const s = await db.get('sculptures', id);
       if (!s) return notFound();
-      if (s.owner !== me.username) return go('#/izle/' + id);
+      if (s.owner !== me.username) return go('#izle-' + id);
       cleanup = await openEditor(app, s, me);
       return;
     }
@@ -62,16 +65,16 @@ async function canView(s) {
 
 function notFound() {
   app.innerHTML = '';
-  app.append(topbar(''), el(`<div class="page"><div class="empty">Sayfa bulunamadı. <a href="#/panel">Panele dön</a></div></div>`));
+  app.append(topbar(''), el(`<div class="page"><div class="empty">Sayfa bulunamadı. <a href="#panel">Panele dön</a></div></div>`));
 }
 
 export function topbar(active) {
   const bar = el(`<header class="topbar">
-    <a class="logo" href="#/panel">${LOGO}<span>Heykel Atölyesi</span></a>
+    <a class="logo" href="#panel">${LOGO}<span>Heykel Atölyesi</span></a>
     <nav class="nav">
-      <a href="#/panel" class="${active === 'panel' ? 'active' : ''}">Heykellerim</a>
-      <a href="#/siniflar" class="${active === 'siniflar' ? 'active' : ''}">Sınıflar</a>
-      <a href="#/galeri" class="${active === 'galeri' ? 'active' : ''}">Galeri</a>
+      <a href="#panel" class="${active === 'panel' ? 'active' : ''}">Heykellerim</a>
+      <a href="#siniflar" class="${active === 'siniflar' ? 'active' : ''}">Sınıflar</a>
+      <a href="#galeri" class="${active === 'galeri' ? 'active' : ''}">Galeri</a>
     </nav>
     <div class="user-chip">
       <span class="name small"><b>${esc(me.displayName)}</b><br><span class="muted">${me.role === 'ogretmen' ? 'Öğretmen' : 'Öğrenci'}</span></span>
@@ -79,7 +82,7 @@ export function topbar(active) {
       <button class="btn sm ghost" data-logout>Çıkış</button>
     </div>
   </header>`);
-  bar.querySelector('[data-logout]').onclick = () => { auth.logout(); go('#/giris'); };
+  bar.querySelector('[data-logout]').onclick = () => { auth.logout(); go('#giris'); };
   return bar;
 }
 
@@ -111,7 +114,7 @@ function renderAuth(mode) {
   const form = v.querySelector('form');
   v.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.toggle('active', b.dataset.m === mode);
-    b.onclick = () => go('#/' + b.dataset.m);
+    b.onclick = () => go('#' + b.dataset.m);
   });
   if (mode === 'giris') {
     form.innerHTML = `
@@ -119,7 +122,7 @@ function renderAuth(mode) {
       <div class="field"><label>Şifre</label><input class="input" name="p" type="password" autocomplete="current-password" required></div>
       <div class="error"></div>
       <button class="btn primary" style="width:100%">Giriş yap</button>
-      <p class="small muted" style="text-align:center">Hesabın yok mu? <a href="#/kayit">Kayıt ol</a></p>`;
+      <p class="small muted" style="text-align:center">Hesabın yok mu? <a href="#kayit">Kayıt ol</a></p>`;
   } else {
     form.innerHTML = `
       <div class="field"><label>Ad soyad</label><input class="input" name="d" autocomplete="name"></div>
@@ -140,7 +143,7 @@ function renderAuth(mode) {
     try {
       if (mode === 'giris') await auth.login(f.get('u'), f.get('p'));
       else await auth.register({ username: f.get('u'), displayName: f.get('d') || '', password: f.get('p'), role: f.get('r') });
-      go('#/panel');
+      go('#panel');
     } catch (err) {
       form.querySelector('.error').textContent = err.message;
     }
@@ -182,16 +185,16 @@ export function sculptureCard(s, own, refresh) {
       <div class="actions"></div>
     </div></div>`);
   const actions = c.querySelector('.actions');
-  const open = own ? '#/heykel/' + s.id : '#/izle/' + s.id;
+  const open = own ? '#heykel-' + s.id : '#izle-' + s.id;
   c.querySelector('.thumb').onclick = () => go(open);
   if (own) {
-    actions.append(btn('Düzenle', () => go('#/heykel/' + s.id), 'primary'));
-    actions.append(btn('▶ Yapımını izle', () => go('#/izle/' + s.id)));
+    actions.append(btn('Düzenle', () => go('#heykel-' + s.id), 'primary'));
+    actions.append(btn('▶ Yapımını izle', () => go('#izle-' + s.id)));
     actions.append(btn('Sil', async () => {
       if (await confirmBox(`"${s.name}" silinsin mi? Bu geri alınamaz.`, 'Sil')) { await db.del('sculptures', s.id); refresh?.(); }
     }, 'danger ghost'));
   } else {
-    actions.append(btn('▶ Yapımını izle', () => go('#/izle/' + s.id), 'primary'));
+    actions.append(btn('▶ Yapımını izle', () => go('#izle-' + s.id), 'primary'));
   }
   return c;
 }
@@ -282,7 +285,7 @@ export async function newSculptureModal(preset = {}) {
             ],
           };
           await db.put('sculptures', s);
-          go('#/heykel/' + id);
+          go('#heykel-' + id);
         },
       },
     ],
@@ -318,7 +321,7 @@ async function renderClasses() {
     const item = el(`<div class="list-item">
       <div class="grow"><b>${esc(c.name)}</b><div class="small muted">${c.teacher === me.username ? 'Öğretmeni sensin' : 'Öğretmen: ' + esc(c.teacherName)} · ${c.members.length} öğrenci · ${(c.assignments || []).length} ödev</div></div>
       ${c.teacher === me.username ? `<span class="code">${c.code}</span>` : ''}
-      <a class="btn sm primary" href="#/sinif/${c.id}">Aç</a>
+      <a class="btn sm primary" href="#sinif-${c.id}">Aç</a>
     </div>`);
     list.append(item);
   }
@@ -334,7 +337,7 @@ async function renderClasses() {
         if (!c.members.includes(me.username)) c.members.push(me.username);
         await db.put('classes', c);
         toast(`"${c.name}" sınıfına katıldın`);
-        go('#/sinif/' + c.id);
+        go('#sinif-' + c.id);
       },
     }],
   });
@@ -352,7 +355,7 @@ async function renderClasses() {
         while (existing.has(code)) code = classCode();
         const c = { id: db.uid(), name, desc: ct.querySelector('[name=d]').value.trim(), code, teacher: me.username, teacherName: me.displayName, members: [], assignments: [], createdAt: Date.now() };
         await db.put('classes', c);
-        go('#/sinif/' + c.id);
+        go('#sinif-' + c.id);
       },
     }],
   });
@@ -367,7 +370,7 @@ async function renderClass(id) {
   app.innerHTML = '';
   app.append(topbar('siniflar'));
   const page = el(`<div class="page">
-    <a href="#/siniflar" class="small">← Sınıflar</a>
+    <a href="#siniflar" class="small">← Sınıflar</a>
     <div class="row between" style="margin:10px 0 20px">
       <div><h1>${esc(c.name)}</h1><p class="muted" style="margin:0">${esc(c.desc || '')}</p></div>
       <div class="row">
@@ -391,7 +394,7 @@ async function renderClass(id) {
       <div class="small muted">${esc(a.desc || '')}${a.due ? ' · Son tarih: ' + esc(new Date(a.due).toLocaleDateString('tr-TR')) : ''}</div>
       <div class="small">${isTeacher ? `${subs.length} / ${members.length} öğrenci başladı` : mine ? '✅ Bu ödev için heykelin var' : '⏳ Henüz başlamadın'}</div></div></div>`);
     if (!isTeacher) {
-      it.append(mine ? btn('Heykelimi aç', () => go('#/heykel/' + mine.id), 'primary') : btn('Ödeve başla', () => newSculptureModal({ classId: c.id, assignmentId: a.id }), 'primary'));
+      it.append(mine ? btn('Heykelimi aç', () => go('#heykel-' + mine.id), 'primary') : btn('Ödeve başla', () => newSculptureModal({ classId: c.id, assignmentId: a.id }), 'primary'));
     } else {
       it.append(btn('Sil', async () => {
         if (!(await confirmBox('Ödev silinsin mi?', 'Sil'))) return;
@@ -440,12 +443,12 @@ async function renderClass(id) {
   const del = page.querySelector('[data-delclass]');
   if (del) del.onclick = async () => {
     if (!(await confirmBox('Sınıf silinsin mi? Heykeller silinmez.', 'Sil'))) return;
-    await db.del('classes', c.id); go('#/siniflar');
+    await db.del('classes', c.id); go('#siniflar');
   };
   const leave = page.querySelector('[data-leave]');
   if (leave) leave.onclick = async () => {
     if (!(await confirmBox('Sınıftan ayrılmak istiyor musun?', 'Ayrıl'))) return;
-    c.members = c.members.filter((x) => x !== me.username); await db.put('classes', c); go('#/siniflar');
+    c.members = c.members.filter((x) => x !== me.username); await db.put('classes', c); go('#siniflar');
   };
 }
 

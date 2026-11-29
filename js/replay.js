@@ -28,7 +28,7 @@ export async function openPlayer(app, s, me) {
       </div>
     </div>
     <aside>
-      <a href="${own ? '#/heykel/' + s.id : '#/galeri'}" class="small">← ${own ? 'Atölyeye dön' : 'Geri'}</a>
+      <a href="${own ? '#heykel-' + s.id : '#galeri'}" class="small">← ${own ? 'Atölyeye dön' : 'Geri'}</a>
       <h2 style="margin-top:10px">${esc(s.name)}</h2>
       <p class="small muted">Sanatçı: <b>${esc(s.ownerName || s.owner)}</b><br>${s.kind === 'taslak' ? 'Gerçek heykel taslağı' : 'Dijital heykel'} · ${s.realHeightCm} cm</p>
       ${s.forSale ? `<p><span class="badge ok">Satılık${s.price ? ' · ' + esc(s.price) + ' ₺' : ''}</span></p>` : ''}
@@ -118,7 +118,7 @@ export async function openPlayer(app, s, me) {
       classId: '', assignmentId: '', createdAt: now, updatedAt: now, ops: ops.slice(),
     });
     toast('Kopya oluşturuldu');
-    location.hash = '#/heykel/' + id;
+    location.hash = '#heykel-' + id;
   };
 
   seek(0);

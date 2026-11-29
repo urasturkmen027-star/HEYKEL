@@ -77,6 +77,61 @@ export function timeAgo(t) {
 
 export const LOGO = `<svg viewBox="0 0 64 64"><path d="M32 6c-7 0-11 6-11 12s4 10 6 12c-7 2-13 8-13 18v10h36V48c0-10-6-16-13-18 2-2 6-6 6-12S39 6 32 6z" fill="#b4603a"/><rect x="10" y="56" width="44" height="4" rx="2" fill="#6b4a2f"/></svg>`;
 
+// CRC32 ve sıkıştırmasız ZIP (Claude sayfalarında .stl doğrudan indirilemediği için)
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+export async function zipOne(name, blob) {
+  const data = new Uint8Array(await blob.arrayBuffer());
+  const fname = new TextEncoder().encode(name);
+  const crc = crc32(data);
+  const local = new DataView(new ArrayBuffer(30));
+  local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true);
+  local.setUint32(14, crc, true); local.setUint32(18, data.length, true); local.setUint32(22, data.length, true);
+  local.setUint16(26, fname.length, true);
+  const central = new DataView(new ArrayBuffer(46));
+  central.setUint32(0, 0x02014b50, true); central.setUint16(4, 20, true); central.setUint16(6, 20, true); central.setUint16(8, 0x0800, true);
+  central.setUint32(16, crc, true); central.setUint32(20, data.length, true); central.setUint32(24, data.length, true);
+  central.setUint16(28, fname.length, true);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, 1, true); end.setUint16(10, 1, true);
+  end.setUint32(12, 46 + fname.length, true); end.setUint32(16, 30 + fname.length + data.length, true);
+  return new Blob([local, fname, data, central, fname, end], { type: 'application/zip' });
+}
+
+// Dosya kaydetme: Claude sayfasında "downloads" yeteneği, normal sitede bağlantı ile.
+// Dönüş: kaydedilen dosyanın adı ya da null (vazgeçildi).
+export async function saveFile(blob, name) {
+  let dl = null;
+  if (window.claude?.use) {
+    try { dl = await window.claude.use('downloads'); } catch { dl = null; }
+  }
+  if (!dl) { download(blob, name); return name; }
+  let fileName = name, data = blob;
+  if (!/\.(txt|json|md|zip|csv|png|jpg|svg|html|pdf)$/i.test(name)) {
+    data = await zipOne(name, blob);
+    fileName = name.replace(/\.[^.]+$/, '') + '.zip';
+  }
+  try {
+    await dl.save({ filename: fileName, data });
+    return fileName;
+  } catch (err) {
+    if (err?.code === 'declined') return null;
+    throw new Error('Dosya kaydedilemedi: ' + (err?.message || err?.code || 'bilinmeyen hata'));
+  }
+}
+
 export function download(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
