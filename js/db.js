@@ -1,4 +1,4 @@
-// Basit IndexedDB katmanı: kullanıcılar, heykeller, sınıflar.
+// Basit IndexedDB katmanı: kullanıcılar ve heykeller.
 // Not: Veriler bu tarayıcıda saklanır. Çok kullanıcılı gerçek bir sistem
 // için bu dosya bir sunucu (ör. Firebase / Supabase) ile değiştirilebilir;
 // uygulamanın geri kalanı sadece buradaki fonksiyonları kullanır.

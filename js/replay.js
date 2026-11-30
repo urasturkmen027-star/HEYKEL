@@ -123,7 +123,7 @@ export async function openPlayer(app, s, me) {
     const now = Date.now();
     await db.put('sculptures', {
       ...s, id, owner: me.username, ownerName: me.displayName, name: s.name + ' (kopya)', public: false, forSale: false, price: '',
-      classId: '', assignmentId: '', createdAt: now, updatedAt: now, ops: ops.slice(),
+      createdAt: now, updatedAt: now, ops: ops.slice(),
     });
     toast('Kopya oluşturuldu');
     location.hash = '#heykel-' + id;

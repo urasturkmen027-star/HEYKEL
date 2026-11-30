@@ -28,8 +28,6 @@ async function route() {
   try {
     if (p === 'giris' || p === 'kayit') return renderAuth(p);
     if (p === 'panel') return renderPanel();
-    if (p === 'siniflar') return renderClasses();
-    if (p === 'sinif') return renderClass(id);
     if (p === 'galeri') return renderGallery();
     if (p === 'heykel') {
       const s = await db.get('sculptures', id);
@@ -56,10 +54,6 @@ async function route() {
 
 async function canView(s) {
   if (s.owner === me.username || s.public) return true;
-  if (s.classId) {
-    const c = await db.get('classes', s.classId);
-    if (c && (c.teacher === me.username || c.members.includes(me.username))) return true;
-  }
   return false;
 }
 
@@ -73,11 +67,10 @@ export function topbar(active) {
     <a class="logo" href="#panel">${LOGO}<span>Heykel Atölyesi</span></a>
     <nav class="nav">
       <a href="#panel" class="${active === 'panel' ? 'active' : ''}">Heykellerim</a>
-      <a href="#siniflar" class="${active === 'siniflar' ? 'active' : ''}">Sınıflar</a>
       <a href="#galeri" class="${active === 'galeri' ? 'active' : ''}">Galeri</a>
     </nav>
     <div class="user-chip">
-      <span class="name small"><b>${esc(me.displayName)}</b><br><span class="muted">${me.role === 'ogretmen' ? 'Öğretmen' : 'Öğrenci'}</span></span>
+      <span class="name small"><b>${esc(me.displayName)}</b></span>
       <div class="avatar">${esc(me.displayName[0]?.toUpperCase() || '?')}</div>
       <button class="btn sm ghost" data-logout>Çıkış</button>
     </div>
@@ -100,7 +93,6 @@ function renderAuth(mode) {
           <li>Terrakota, plastilin, polimer kil ve daha fazlası</li>
           <li>Her yapım aşaması kaydedilir, baştan izlenebilir</li>
           <li>3B yazıcı için STL dosyası indir</li>
-          <li>Sınıf oluştur, ödev ver, öğrencilerin heykellerini gör</li>
         </ul>
       </div>
       <p class="small" style="opacity:.7">Gerçek heykel için taslak ya da tamamen dijital heykel.</p>
@@ -128,12 +120,6 @@ function renderAuth(mode) {
       <div class="field"><label>Ad soyad</label><input class="input" name="d" autocomplete="name"></div>
       <div class="field"><label>Kullanıcı adı</label><input class="input" name="u" autocomplete="username" placeholder="ör. ayse_kaya" required><span class="small muted">3-20 karakter, boşluksuz. Harf, rakam ve _ . - kullanılabilir.</span></div>
       <div class="field"><label>Şifre (en az 6 karakter)</label><input class="input" name="p" type="password" autocomplete="new-password" required></div>
-      <div class="field"><label>Hesap türü</label>
-        <div class="roles">
-          <label><input type="radio" name="r" value="ogrenci" checked><span>🎨 Öğrenci / Sanatçı</span></label>
-          <label><input type="radio" name="r" value="ogretmen"><span>🏫 Öğretmen</span></label>
-        </div>
-      </div>
       <div class="error"></div>
       <button class="btn primary" style="width:100%">Hesap oluştur</button>`;
   }
@@ -142,7 +128,7 @@ function renderAuth(mode) {
     const f = new FormData(form);
     try {
       if (mode === 'giris') await auth.login(f.get('u'), f.get('p'));
-      else await auth.register({ username: f.get('u'), displayName: f.get('d') || '', password: f.get('p'), role: f.get('r') });
+      else await auth.register({ username: f.get('u'), displayName: f.get('d') || '', password: f.get('p') });
       go('#panel');
     } catch (err) {
       form.querySelector('.error').textContent = err.message;
@@ -230,12 +216,12 @@ function btn(label, onClick, cls = '') {
 }
 
 // ---------- Yeni heykel ----------
-async function createSculpture({ name = 'Yeni heykel', preset = 'insan', wire = 'aluminyum', clay = 'terrakota', kind = 'taslak', res = 88, height = 30, classId = '', assignmentId = '' } = {}) {
+async function createSculpture({ name = 'Yeni heykel', preset = 'insan', wire = 'aluminyum', clay = 'terrakota', kind = 'taslak', res = 88, height = 30 } = {}) {
   const id = db.uid();
   const now = Date.now();
   await db.put('sculptures', {
     id, owner: me.username, ownerName: me.displayName, name, kind, resolution: res, realHeightCm: height,
-    classId, assignmentId, public: false, forSale: false, price: '', notes: '',
+    public: false, forSale: false, price: '', notes: '',
     createdAt: now, updatedAt: now, thumbnail: '',
     ops: [
       { type: 'wireType', wire, t: now },
@@ -246,9 +232,8 @@ async function createSculpture({ name = 'Yeni heykel', preset = 'insan', wire = 
   return id;
 }
 
-export async function newSculptureModal(preset = {}) {
-  const classes = (await db.all('classes')).filter((c) => c.members.includes(me.username) || c.teacher === me.username);
-  const state = { preset: 'insan', wire: 'aluminyum', clay: 'terrakota', kind: 'taslak', res: 88, classId: preset.classId || '', assignmentId: preset.assignmentId || '' };
+export async function newSculptureModal() {
+  const state = { preset: 'insan', wire: 'aluminyum', clay: 'terrakota' };
   const body = el(`<div>
     <div class="two">
       <div class="field"><label>Heykelin adı</label><input class="input" name="name" value="Yeni heykel"></div>
@@ -270,11 +255,6 @@ export async function newSculptureModal(preset = {}) {
           <option value="112">Yüksek (daha fazla detay, yavaş)</option>
         </select></div>
     </div>
-    ${classes.length ? `<div class="two">
-      <div class="field"><label>Sınıf (isteğe bağlı)</label><select class="input" name="classId"><option value="">— Yok —</option>
-        ${classes.map((c) => `<option value="${c.id}" ${c.id === state.classId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-      <div class="field"><label>Ödev</label><select class="input" name="assignmentId"></select></div>
-    </div>` : ''}
     <div class="error"></div>
   </div>`);
   const groups = {
@@ -290,14 +270,6 @@ export async function newSculptureModal(preset = {}) {
       box.append(b);
     });
   }
-  const clsSel = body.querySelector('[name=classId]');
-  const asgSel = body.querySelector('[name=assignmentId]');
-  const fillAsg = () => {
-    if (!asgSel) return;
-    const c = classes.find((x) => x.id === clsSel.value);
-    asgSel.innerHTML = '<option value="">— Serbest çalışma —</option>' + (c?.assignments || []).map((a) => `<option value="${a.id}" ${a.id === state.assignmentId ? 'selected' : ''}>${esc(a.title)}</option>`).join('');
-  };
-  if (clsSel) { clsSel.onchange = fillAsg; fillAsg(); }
 
   modal({
     title: 'Yeni heykel',
@@ -315,7 +287,6 @@ export async function newSculptureModal(preset = {}) {
             kind: content.querySelector('[name=kind]').value,
             resolution: +content.querySelector('[name=res]').value,
             realHeightCm: +content.querySelector('[name=height]').value || 30,
-            classId: clsSel?.value || '', assignmentId: asgSel?.value || '',
             public: false, forSale: false, price: '', notes: '',
             createdAt: now, updatedAt: now, thumbnail: '',
             ops: [
@@ -330,166 +301,6 @@ export async function newSculptureModal(preset = {}) {
       },
     ],
   });
-}
-
-// ---------- Sınıflar ----------
-function classCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let s = '';
-  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return s;
-}
-
-async function renderClasses() {
-  const classes = (await db.all('classes')).filter((c) => c.teacher === me.username || c.members.includes(me.username));
-  app.innerHTML = '';
-  app.append(topbar('siniflar'));
-  const page = el(`<div class="page">
-    <div class="row between" style="margin-bottom:20px">
-      <div><h1>Sınıflar</h1><p class="muted" style="margin:0">${me.role === 'ogretmen' ? 'Sınıf oluştur, kodu öğrencilerinle paylaş, ödev ver.' : 'Öğretmeninin verdiği kodla bir sınıfa katıl.'}</p></div>
-      <div class="row">
-        <button class="btn" data-join>Koda göre katıl</button>
-        ${me.role === 'ogretmen' ? '<button class="btn primary" data-create>＋ Sınıf oluştur</button>' : ''}
-      </div>
-    </div>
-    <div class="list"></div>
-  </div>`);
-  app.append(page);
-  const list = page.querySelector('.list');
-  if (!classes.length) list.append(el(`<div class="empty">Henüz bir sınıfın yok.</div>`));
-  for (const c of classes) {
-    const item = el(`<div class="list-item">
-      <div class="grow"><b>${esc(c.name)}</b><div class="small muted">${c.teacher === me.username ? 'Öğretmeni sensin' : 'Öğretmen: ' + esc(c.teacherName)} · ${c.members.length} öğrenci · ${(c.assignments || []).length} ödev</div></div>
-      ${c.teacher === me.username ? `<span class="code">${c.code}</span>` : ''}
-      <a class="btn sm primary" href="#sinif-${c.id}">Aç</a>
-    </div>`);
-    list.append(item);
-  }
-  page.querySelector('[data-join]').onclick = () => modal({
-    title: 'Sınıfa katıl',
-    body: `<div class="field"><label>Sınıf kodu</label><input class="input" name="code" placeholder="ör. K7M2QX" style="text-transform:uppercase"></div><div class="error"></div>`,
-    actions: [{ label: 'Vazgeç' }, {
-      label: 'Katıl', primary: true, onClick: async (ct) => {
-        const code = ct.querySelector('[name=code]').value.trim().toUpperCase();
-        const c = (await db.all('classes')).find((x) => x.code === code);
-        if (!c) throw new Error('Bu koda sahip sınıf bulunamadı.');
-        if (c.teacher === me.username) throw new Error('Bu sınıfın öğretmeni zaten sensin.');
-        if (!c.members.includes(me.username)) c.members.push(me.username);
-        await db.put('classes', c);
-        toast(`"${c.name}" sınıfına katıldın`);
-        go('#sinif-' + c.id);
-      },
-    }],
-  });
-  const cr = page.querySelector('[data-create]');
-  if (cr) cr.onclick = () => modal({
-    title: 'Sınıf oluştur',
-    body: `<div class="field"><label>Sınıf adı</label><input class="input" name="n" placeholder="ör. 9-A Görsel Sanatlar"></div>
-      <div class="field"><label>Açıklama</label><textarea class="input" name="d" rows="3"></textarea></div><div class="error"></div>`,
-    actions: [{ label: 'Vazgeç' }, {
-      label: 'Oluştur', primary: true, onClick: async (ct) => {
-        const name = ct.querySelector('[name=n]').value.trim();
-        if (!name) throw new Error('Sınıf adı gerekli.');
-        let code = classCode();
-        const existing = new Set((await db.all('classes')).map((x) => x.code));
-        while (existing.has(code)) code = classCode();
-        const c = { id: db.uid(), name, desc: ct.querySelector('[name=d]').value.trim(), code, teacher: me.username, teacherName: me.displayName, members: [], assignments: [], createdAt: Date.now() };
-        await db.put('classes', c);
-        go('#sinif-' + c.id);
-      },
-    }],
-  });
-}
-
-async function renderClass(id) {
-  const c = await db.get('classes', id);
-  if (!c || !(c.teacher === me.username || c.members.includes(me.username))) return notFound();
-  const isTeacher = c.teacher === me.username;
-  const sculptures = await db.byIndex('sculptures', 'classId', id);
-  const members = await Promise.all(c.members.map((u) => auth.getUser(u)));
-  app.innerHTML = '';
-  app.append(topbar('siniflar'));
-  const page = el(`<div class="page">
-    <a href="#siniflar" class="small">← Sınıflar</a>
-    <div class="row between" style="margin:10px 0 20px">
-      <div><h1>${esc(c.name)}</h1><p class="muted" style="margin:0">${esc(c.desc || '')}</p></div>
-      <div class="row">
-        ${isTeacher ? `<span class="small muted">Katılım kodu:</span> <span class="code" style="font-size:1.2rem">${c.code}</span>` : `<span class="muted">Öğretmen: <b>${esc(c.teacherName)}</b></span>`}
-      </div>
-    </div>
-    <div class="section"><div class="row between"><h2>Ödevler</h2>
-      <div class="row">${isTeacher ? '<button class="btn sm primary" data-asg>＋ Ödev ver</button>' : ''}<button class="btn sm" data-newsc>＋ Bu sınıfta heykel başlat</button></div></div>
-      <div class="list" data-asgs></div></div>
-    <div class="section"><h2>Sınıfın heykelleri</h2><div class="grid" data-scs></div></div>
-    <div class="section"><h2>Öğrenciler (${members.length})</h2><div class="list" data-mem></div></div>
-    ${isTeacher ? '<button class="btn danger" data-delclass>Sınıfı sil</button>' : '<button class="btn danger" data-leave>Sınıftan ayrıl</button>'}
-  </div>`);
-  app.append(page);
-  const asgs = page.querySelector('[data-asgs]');
-  if (!(c.assignments || []).length) asgs.append(el(`<div class="empty">Henüz ödev yok.</div>`));
-  (c.assignments || []).slice().reverse().forEach((a) => {
-    const subs = sculptures.filter((s) => s.assignmentId === a.id);
-    const mine = subs.find((s) => s.owner === me.username);
-    const it = el(`<div class="list-item"><div class="grow"><b>${esc(a.title)}</b>
-      <div class="small muted">${esc(a.desc || '')}${a.due ? ' · Son tarih: ' + esc(new Date(a.due).toLocaleDateString('tr-TR')) : ''}</div>
-      <div class="small">${isTeacher ? `${subs.length} / ${members.length} öğrenci başladı` : mine ? '✅ Bu ödev için heykelin var' : '⏳ Henüz başlamadın'}</div></div></div>`);
-    if (!isTeacher) {
-      it.append(mine ? btn('Heykelimi aç', () => go('#heykel-' + mine.id), 'primary') : btn('Ödeve başla', () => newSculptureModal({ classId: c.id, assignmentId: a.id }), 'primary'));
-    } else {
-      it.append(btn('Sil', async () => {
-        if (!(await confirmBox('Ödev silinsin mi?', 'Sil'))) return;
-        c.assignments = c.assignments.filter((x) => x.id !== a.id);
-        await db.put('classes', c); renderClass(id);
-      }, 'ghost danger'));
-    }
-    asgs.append(it);
-  });
-  const scs = page.querySelector('[data-scs]');
-  if (!sculptures.length) scs.append(el(`<div class="empty">Bu sınıfa ait heykel yok.</div>`));
-  sculptures.sort((a, b) => b.updatedAt - a.updatedAt).forEach((s) => {
-    const card = sculptureCard(s, s.owner === me.username, () => renderClass(id));
-    const a = (c.assignments || []).find((x) => x.id === s.assignmentId);
-    if (a) card.querySelector('.body .row').append(el(`<span class="badge">${esc(a.title)}</span>`));
-    scs.append(card);
-  });
-  const mem = page.querySelector('[data-mem]');
-  if (!members.length) mem.append(el(`<div class="empty">Henüz öğrenci katılmadı. ${isTeacher ? 'Kodu paylaş: <span class="code">' + c.code + '</span>' : ''}</div>`));
-  members.filter(Boolean).forEach((u) => {
-    const n = sculptures.filter((s) => s.owner === u.username).length;
-    const it = el(`<div class="list-item"><div class="avatar">${esc(u.displayName[0]?.toUpperCase())}</div><div class="grow"><b>${esc(u.displayName)}</b> <span class="small muted">@${esc(u.username)} · ${n} heykel</span></div></div>`);
-    if (isTeacher) it.append(btn('Çıkar', async () => {
-      if (!(await confirmBox(`${u.displayName} sınıftan çıkarılsın mı?`, 'Çıkar'))) return;
-      c.members = c.members.filter((x) => x !== u.username); await db.put('classes', c); renderClass(id);
-    }, 'ghost danger'));
-    mem.append(it);
-  });
-  page.querySelector('[data-newsc]').onclick = () => newSculptureModal({ classId: c.id });
-  const asgBtn = page.querySelector('[data-asg]');
-  if (asgBtn) asgBtn.onclick = () => modal({
-    title: 'Ödev ver',
-    body: `<div class="field"><label>Başlık</label><input class="input" name="t" placeholder="ör. Tel iskeletle ayakta figür"></div>
-      <div class="field"><label>Açıklama</label><textarea class="input" name="d" rows="3" placeholder="Önce iskeleti kur, sonra kaba formu çalış..."></textarea></div>
-      <div class="field"><label>Son tarih</label><input class="input" type="date" name="due"></div><div class="error"></div>`,
-    actions: [{ label: 'Vazgeç' }, {
-      label: 'Ödevi yayınla', primary: true, onClick: async (ct) => {
-        const title = ct.querySelector('[name=t]').value.trim();
-        if (!title) throw new Error('Başlık gerekli.');
-        c.assignments = c.assignments || [];
-        c.assignments.push({ id: db.uid(), title, desc: ct.querySelector('[name=d]').value.trim(), due: ct.querySelector('[name=due]').value || '', createdAt: Date.now() });
-        await db.put('classes', c); renderClass(id);
-      },
-    }],
-  });
-  const del = page.querySelector('[data-delclass]');
-  if (del) del.onclick = async () => {
-    if (!(await confirmBox('Sınıf silinsin mi? Heykeller silinmez.', 'Sil'))) return;
-    await db.del('classes', c.id); go('#siniflar');
-  };
-  const leave = page.querySelector('[data-leave]');
-  if (leave) leave.onclick = async () => {
-    if (!(await confirmBox('Sınıftan ayrılmak istiyor musun?', 'Ayrıl'))) return;
-    c.members = c.members.filter((x) => x !== me.username); await db.put('classes', c); go('#siniflar');
-  };
 }
 
 // ---------- Galeri ----------

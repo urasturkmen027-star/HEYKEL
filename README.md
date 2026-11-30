@@ -4,7 +4,7 @@ Tarayıcıda heykel yapma sitesi. Gerçek atölyedeki gibi önce tel iskelet (ar
 
 ## Özellikler
 
-- **Kayıt / giriş:** öğrenci-sanatçı veya öğretmen hesabı
+- **Kayıt / giriş:** kullanıcı adı ve şifre ile
 - **İskelet ile başlama:** her heykel bir tel iskeletle başlar
   - Şablonlar: ayakta insan figürü, büst, dört ayaklı hayvan, el, soyut spiral, tek destek çubuğu
   - Tel malzemesi: demir, alüminyum, bakır, galvaniz
@@ -15,7 +15,6 @@ Tarayıcıda heykel yapma sitesi. Gerçek atölyedeki gibi önce tel iskelet (ar
 - **Yapım aşamaları:** her adım otomatik kaydedilir, önemli anlar "aşama" olarak işaretlenebilir. "Yapımını izle" ekranında zaman çizelgesiyle baştan oynatılır.
 - **Malzeme tahmini:** gerçek heykel yüksekliğine göre gereken kil (kg), tel uzunluğu, tel kalınlığı ve ağırlığı
 - **3B yazıcı:** istenen yükseklikte (mm) STL dosyası indirme; isteğe bağlı kaide ve iskelet dahil
-- **Sınıflar:** öğretmen sınıf oluşturur ve 6 haneli kodu paylaşır, öğrenciler kodla katılır. Öğretmen ödev verir ve kimin başladığını görür.
 - **Galeri:** heykeli herkesle paylaşma, "satılık" olarak işaretleme ve fiyat yazma, başkasının heykelinin kopyasını alma
 
 ## Çalıştırma
@@ -30,10 +29,7 @@ Sonra tarayıcıda `http://localhost:8000` adresini açın. GitHub Pages ile de 
 
 ## Önemli not: veriler nerede saklanıyor?
 
-Şu an hesaplar, heykeller ve sınıflar **tarayıcının kendi veritabanında (IndexedDB)** saklanıyor. Bu yüzden:
-
-- Aynı bilgisayar ve tarayıcıda her şey çalışır (birden fazla hesap ve sınıf dahil).
-- Farklı cihazlardaki öğrenci ve öğretmen birbirini **göremez**.
+Hesaplar ve heykeller **tarayıcının kendi veritabanında (IndexedDB)** saklanıyor. Aynı bilgisayar ve tarayıcıda her şey çalışır (birden fazla hesap dahil); farklı cihazlar birbirinin heykellerini göremez.
 
 Gerçek çok kullanıcılı kullanım için bir sunucu (ör. Firebase veya Supabase) gerekir. Tüm veri işlemleri `js/db.js` ve `js/auth.js` dosyalarında toplandığı için yalnızca bu iki dosyanın değiştirilmesi yeterlidir.
 
@@ -43,7 +39,7 @@ Gerçek çok kullanıcılı kullanım için bir sunucu (ör. Firebase veya Supab
 |---|---|
 | `index.html` | Giriş noktası |
 | `css/style.css` | Tüm görünüm |
-| `js/app.js` | Sayfalar: giriş, panel, sınıflar, galeri |
+| `js/app.js` | Sayfalar: giriş, panel, galeri |
 | `js/editor.js` | Heykel atölyesi (düzenleyici) |
 | `js/replay.js` | Yapım aşamalarını izleme |
 | `js/sculpt.js` | Kil alanı (voxel), fırçalar, ölçüm, STL geometrisi |

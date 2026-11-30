@@ -24,7 +24,7 @@ function normalize(username) {
   return String(username || '').trim().toLocaleLowerCase('tr-TR');
 }
 
-export async function register({ username, displayName, password, role }) {
+export async function register({ username, displayName, password }) {
   username = normalize(username);
   if (username.length < 3) throw new Error('Kullanıcı adı en az 3 karakter olmalı.');
   if (username.length > 20) throw new Error('Kullanıcı adı en fazla 20 karakter olabilir.');
@@ -36,7 +36,6 @@ export async function register({ username, displayName, password, role }) {
   const user = {
     username,
     displayName: displayName.trim() || username,
-    role: role === 'ogretmen' ? 'ogretmen' : 'ogrenci',
     salt,
     hash: await hash(password, salt),
     createdAt: Date.now(),
@@ -71,5 +70,5 @@ export async function getUser(username) {
 }
 
 function publicUser(u) {
-  return { username: u.username, displayName: u.displayName, role: u.role };
+  return { username: u.username, displayName: u.displayName };
 }
