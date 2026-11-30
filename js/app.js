@@ -3,6 +3,7 @@ import * as db from './db.js';
 import { esc, el, toast, modal, confirmBox, timeAgo, LOGO } from './ui.js';
 import { CLAYS } from './materials.js';
 import { openEditor } from './editor.js';
+import { aiAvailable } from './ai.js';
 import { openPlayer } from './replay.js';
 
 const app = document.getElementById('app');
@@ -234,6 +235,12 @@ export async function newSculptureModal() {
   const state = { preset: 'insan', clay: 'terrakota' };
   const PRE = [['insan', '🧍', 'İnsan'], ['bust', '👤', 'Büst'], ['hayvan', '🐕', 'Hayvan'], ['el', '✋', 'El'], ['bos', '│', 'Boş']];
   const body = el(`<div>
+    ${aiAvailable() ? `<div class="ai-box">
+      <label for="wish-input">✨ Yapay zekaya yaptır</label>
+      <div class="row" style="flex-wrap:nowrap"><input class="input" id="wish-input" name="wish" maxlength="300" placeholder="ör. Oturan bir kedi"><button type="button" class="btn primary" data-aigo>Yap</button></div>
+      <div class="small muted" style="margin-top:6px">Yapay zeka iskeleti ve kil kütlelerini kurar, sonra sen şekillendirirsin.</div>
+    </div>
+    <div class="or"><span>ya da kendin başla</span></div>` : ''}
     <div class="field"><label>Heykelin adı</label><input class="input" name="name" value="Yeni heykel"></div>
     <div class="field"><label>Neyle başlayalım?</label><div class="choices" data-g="preset"></div></div>
     <div class="field"><label>Kil rengi</label><div class="choices" data-g="clay"></div></div>
@@ -250,7 +257,21 @@ export async function newSculptureModal() {
     b.onclick = () => { state.clay = k; cbox.querySelectorAll('.choice').forEach((x) => x.classList.remove('active')); b.classList.add('active'); };
     cbox.append(b);
   });
-  modal({
+  const aiGo = body.querySelector('[data-aigo]');
+  if (aiGo) {
+    const wishIn = body.querySelector('[name=wish]');
+    const startAi = async () => {
+      const wish = wishIn.value.trim();
+      if (!wish) { wishIn.focus(); return; }
+      const id = await createSculpture({ name: wish.slice(0, 40), preset: 'bos', clay: state.clay });
+      try { sessionStorage.setItem('heykel-ai-' + id, wish); } catch {}
+      m.close();
+      go('#heykel-' + id);
+    };
+    aiGo.onclick = startAi;
+    wishIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); startAi(); } };
+  }
+  const m = modal({
     title: 'Yeni heykel',
     body,
     actions: [

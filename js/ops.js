@@ -23,6 +23,8 @@ export function describeOp(op) {
     case 'support': return 'Destek demiri kuruldu';
     case 'butterfly': return 'Kelebek bağlandı';
     case 'removeButterfly': return 'Kelebek çıkarıldı';
+    case 'aiSkeleton': return '✨ Yapay zeka iskeleti kurdu';
+    case 'blob': return '✨ Yapay zeka kil kütlelerini ekledi';
     default: return op.type;
   }
 }

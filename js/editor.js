@@ -6,6 +6,7 @@ import { Sculpture } from './sculpt.js';
 import { Viewer } from './viewer.js';
 import { CLAYS } from './materials.js';
 import { describeOp } from './ops.js';
+import { aiAvailable, generate, errorText } from './ai.js';
 import { esc, el, toast, modal, confirmBox, timeAgo, LOGO, saveFile, slug } from './ui.js';
 
 const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -153,7 +154,9 @@ export async function openEditor(app, s) {
       };
       const start = el(`<button class="dk"><span>🔄</span><b>Başka şekil</b></button>`);
       start.onclick = () => startPicker();
-      dock.append(wrapB, start);
+      dock.append(wrapB);
+      if (aiAvailable()) dock.append(aiButton());
+      dock.append(start);
       viewer.canvas.style.cursor = 'grab';
       afterRender();
       return;
@@ -186,8 +189,76 @@ export async function openEditor(app, s) {
     const col = el(`<button class="dk" title="Kil rengi"><span><i class="dot" style="width:22px;height:22px;background:${CLAYS[sculpt.clayType].color}"></i></span><b>Renk</b></button>`);
     col.onclick = () => colorPicker();
     dock.append(sy, col);
+    if (aiAvailable() && !narrow.matches) dock.append(el(`<i class="sep"></i>`), aiButton());
     viewer.canvas.style.cursor = 'crosshair';
     afterRender();
+  }
+
+  function aiButton() {
+    const b = el(`<button class="dk ai" data-ai title="Ne istediğini yaz, yapay zeka taslağı yapsın"><span>✨</span><b>Yapay zeka</b></button>`);
+    b.onclick = () => aiModal();
+    return b;
+  }
+
+  // Yapay zekaya yaptır: istek yaz → iskelet + kil kütleleri gelir, sonra elle devam edilir
+  function aiModal(initial = '', autoRun = false) {
+    const EX = ['Oturan kedi', 'Düşünen adam', 'Fil', 'Baykuş', 'Dans eden kadın', 'Köpek yavrusu'];
+    const body = el(`<div>
+      <p class="small muted" style="margin-top:0">Ne yapmak istediğini yaz. Yapay zeka tel iskeleti ve ana kil kütlelerini kurar; sonra sen elle şekillendirirsin.</p>
+      <textarea class="input" rows="2" maxlength="300" placeholder="ör. Oturan bir kedi" data-wish></textarea>
+      <div class="chips" style="margin:10px 0 14px"></div>
+      <div class="ai-status small" aria-live="polite"></div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" data-stop hidden>Durdur</button><button class="btn primary" data-go>✨ Yap</button></div>
+    </div>`);
+    const wish = body.querySelector('[data-wish]');
+    wish.value = initial;
+    const chips = body.querySelector('.chips');
+    EX.forEach((t) => {
+      const c = el(`<button class="chip">${t}</button>`);
+      c.onclick = () => { wish.value = t; wish.focus(); };
+      chips.append(c);
+    });
+    const status = body.querySelector('.ai-status');
+    const go = body.querySelector('[data-go]'), stop = body.querySelector('[data-stop]');
+    let ctl = null;
+    const m = modal({ title: '✨ Yapay zekaya yaptır', body });
+    const run = async () => {
+      const text = wish.value.trim();
+      if (!text) { status.textContent = 'Önce ne yapmak istediğini yaz.'; wish.focus(); return; }
+      ctl = new AbortController();
+      go.disabled = true; stop.hidden = false; wish.disabled = true;
+      status.innerHTML = '<span class="spin"></span> Yapay zeka düşünüyor… Bu 1 dakikaya kadar sürebilir.';
+      try {
+        const plan = await generate(text, { signal: ctl.signal, onStart: () => { status.innerHTML = '<span class="spin"></span> Heykel tasarlanıyor…'; } });
+        if (!document.body.contains(body)) return; // pencere kapatıldıysa uygulama
+        applyPlan(plan, text);
+        m.close();
+      } catch (e) {
+        status.textContent = errorText(e);
+      } finally {
+        go.disabled = false; stop.hidden = true; wish.disabled = false;
+      }
+    };
+    go.onclick = run;
+    stop.onclick = () => ctl?.abort();
+    wish.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } };
+    if (autoRun && initial) run(); else setTimeout(() => wish.focus(), 50);
+  }
+
+  function applyPlan(plan, wishText) {
+    if (sculpt.mesher.meshes.some(Boolean)) pushOp({ type: 'clearClay' });
+    pushOp({ type: 'aiSkeleton', wires: plan.wires, radius: 0.014 });
+    if (plan.clay && plan.clay !== sculpt.clayType) pushOp({ type: 'clayType', clay: plan.clay });
+    pushOp({ type: 'blob', parts: plan.parts, smooth: 2 });
+    sculpt.update();
+    pushOp({ type: 'stage', name: '✨ ' + (plan.name || wishText), thumb: thumb(200) });
+    const nameBox = $('.ed-name');
+    if (/^(Yeni heykel|İlk heykelim|Adsız heykel)$/.test(nameBox.value.trim()) && plan.name) nameBox.value = plan.name;
+    mode = 'kil';
+    tool = 'yumusat';
+    renderHandles();
+    renderDock();
+    toast('✨ Taslak hazır! Şimdi elle şekillendirebilirsin.', 3500);
   }
 
   function colorPicker() {
@@ -383,6 +454,7 @@ export async function openEditor(app, s) {
       b.onclick = () => { close(); fn(); };
       body.append(b);
     };
+    if (aiAvailable()) item('✨', 'Yapay zekaya yaptır', () => aiModal());
     item('？', 'Nasıl yapılır? (yardım)', () => tutStart());
     item('▶', 'Yapılışını baştan izle', async () => { await save(true); location.hash = '#izle-' + s.id; });
     item('📸', 'Bu anı kaydet', () => { pushOp({ type: 'stage', name: `${ops.filter((o) => o.type === 'stage').length + 1}. an`, thumb: thumb(200) }); toast('Bu an kaydedildi'); });
@@ -489,9 +561,11 @@ export async function openEditor(app, s) {
   renderHandles();
   renderDock();
   updateStatus();
-  let seen = false;
+  let seen = false, pendingWish = '';
   try { seen = localStorage.getItem('heykel-ogretici') === '1'; } catch {}
-  if (!seen) tutStart();
+  try { pendingWish = sessionStorage.getItem('heykel-ai-' + s.id) || ''; sessionStorage.removeItem('heykel-ai-' + s.id); } catch {}
+  if (pendingWish && aiAvailable()) aiModal(pendingWish, true);
+  else if (!seen) tutStart();
 
   const autosave = setInterval(() => { if (changed && !stroke && !drag) save(true); }, 20000);
   const beforeUnload = (e) => { if (changed) { e.preventDefault(); e.returnValue = ''; } };

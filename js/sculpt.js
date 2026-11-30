@@ -316,6 +316,46 @@ export class Sculpture {
     }
   }
 
+  // Yapay zeka kil kütleleri: kapsüller (a→b, r) ve küreler (c, r), sonra yumuşatma
+  blob(parts, smooth = 0) {
+    const A = new THREE.Vector3(), B = new THREE.Vector3(), AB = new THREE.Vector3();
+    for (const pt of parts) {
+      const r = pt.r;
+      if (pt.b) {
+        A.fromArray(pt.a); B.fromArray(pt.b); AB.subVectors(B, A);
+        const len2 = Math.max(1e-9, AB.lengthSq());
+        const mid = A.clone().add(B).multiplyScalar(0.5);
+        const reach = Math.sqrt(len2) / 2 + r;
+        const ax = A.x, ay = A.y, az = A.z, bx = AB.x, by = AB.y, bz = AB.z;
+        this.addSDF(mid, reach, (x, y, z) => {
+          const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / len2));
+          return Math.hypot(x - ax - bx * t, y - ay - by * t, z - az - bz * t) - r;
+        });
+      } else {
+        const c = new THREE.Vector3().fromArray(pt.a);
+        this.addSDF(c, r, (x, y, z) => Math.hypot(x - c.x, y - c.y, z - c.z) - r);
+      }
+    }
+    for (let i = 0; i < smooth; i++) this.smoothAll();
+  }
+
+  // Tüm kili bir kez hafifçe yumuşatır (birleşim yerlerindeki keskin çizgileri giderir)
+  smoothAll() {
+    const f = this.field, n = this.res, n2 = n * n;
+    const out = new Float32Array(f.length);
+    out.set(f);
+    for (let k = 2; k < n - 2; k++) for (let j = 2; j < n - 2; j++) {
+      let q = 2 + j * n + k * n2;
+      for (let i = 2; i < n - 2; i++, q++) {
+        const avg = (f[q - 1] + f[q + 1] + f[q - n] + f[q + n] + f[q - n2] + f[q + n2]) / 6;
+        if (avg === 0 && f[q] === 0) continue;
+        out[q] = f[q] * 0.5 + avg * 0.5;
+      }
+    }
+    f.set(out);
+    this.mesher.markAll();
+  }
+
   // Telin çevresini kille sarar.
   wrap(thick) {
     for (const w of this.wires) {
@@ -409,6 +449,15 @@ export class Sculpture {
         }
         break;
       }
+      case 'aiSkeleton':
+        // Yapay zekanın kurduğu iskelet: mevcut tellerin yerini alır
+        this.wires = op.wires.map((pts) => ({ points: pts.map((p) => p.slice()), radius: op.radius || this.wireRadius }));
+        this.butterflies = [];
+        this.rebuildArmature();
+        break;
+      case 'blob':
+        this.blob(op.parts, op.smooth || 0);
+        break;
       case 'clearClay':
         this.field.fill(0);
         this.mesher.markAll();
