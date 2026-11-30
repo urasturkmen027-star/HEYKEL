@@ -1,8 +1,7 @@
 import * as auth from './auth.js';
 import * as db from './db.js';
 import { esc, el, toast, modal, confirmBox, timeAgo, LOGO } from './ui.js';
-import { CLAYS, WIRES } from './materials.js';
-import { PRESETS } from './armature.js';
+import { CLAYS } from './materials.js';
 import { openEditor } from './editor.js';
 import { openPlayer } from './replay.js';
 
@@ -187,7 +186,6 @@ export function sculptureCard(s, own, refresh) {
     <div class="body">
       <div class="title">${esc(s.name)}</div>
       <div class="row" style="gap:4px">
-        <span class="badge ${s.kind === 'taslak' ? 'accent' : ''}">${s.kind === 'taslak' ? 'Gerçek heykel taslağı' : 'Dijital heykel'}</span>
         ${s.public ? '<span class="badge ok">Galeride</span>' : ''}
         ${s.forSale ? `<span class="badge ok">Satılık ${s.price ? esc(s.price) + ' ₺' : ''}</span>` : ''}
       </div>
@@ -233,69 +231,34 @@ async function createSculpture({ name = 'Yeni heykel', preset = 'insan', wire = 
 }
 
 export async function newSculptureModal() {
-  const state = { preset: 'insan', wire: 'aluminyum', clay: 'terrakota' };
+  const state = { preset: 'insan', clay: 'terrakota' };
+  const PRE = [['insan', '🧍', 'İnsan'], ['bust', '👤', 'Büst'], ['hayvan', '🐕', 'Hayvan'], ['el', '✋', 'El'], ['bos', '│', 'Boş']];
   const body = el(`<div>
-    <div class="two">
-      <div class="field"><label>Heykelin adı</label><input class="input" name="name" value="Yeni heykel"></div>
-      <div class="field"><label>Tür</label>
-        <select class="input" name="kind">
-          <option value="taslak">Gerçek heykel için taslak</option>
-          <option value="dijital">Dijital heykel (3B baskı)</option>
-        </select></div>
-    </div>
-    <div class="field"><label>1. Adım: İskelet (armatür) şablonu — her heykel iskeletle başlar</label><div class="choices" data-g="preset"></div></div>
-    <div class="field"><label>İskelet teli</label><div class="choices" data-g="wire"></div></div>
-    <div class="field"><label>Kil türü</label><div class="choices" data-g="clay"></div></div>
-    <div class="two">
-      <div class="field"><label>Gerçek yükseklik (cm)</label><input class="input" type="number" name="height" min="2" max="400" value="30"></div>
-      <div class="field"><label>Detay seviyesi</label>
-        <select class="input" name="res">
-          <option value="64">Düşük (hızlı)</option>
-          <option value="88" selected>Orta</option>
-          <option value="112">Yüksek (daha fazla detay, yavaş)</option>
-        </select></div>
-    </div>
-    <div class="error"></div>
+    <div class="field"><label>Heykelin adı</label><input class="input" name="name" value="Yeni heykel"></div>
+    <div class="field"><label>Neyle başlayalım?</label><div class="choices" data-g="preset"></div></div>
+    <div class="field"><label>Kil rengi</label><div class="choices" data-g="clay"></div></div>
   </div>`);
-  const groups = {
-    preset: Object.entries(PRESETS).map(([k, p]) => [k, p.name, p.desc, null]),
-    wire: Object.entries(WIRES).map(([k, w]) => [k, w.name, w.desc, w.color]),
-    clay: Object.entries(CLAYS).map(([k, c]) => [k, c.name, c.desc, c.color]),
-  };
-  for (const [g, items] of Object.entries(groups)) {
-    const box = body.querySelector(`[data-g="${g}"]`);
-    items.forEach(([k, name, desc, color]) => {
-      const b = el(`<button type="button" class="choice ${state[g] === k ? 'active' : ''}"><b>${color ? `<i class="swatch" style="background:${color}"></i>` : ''}${esc(name)}</b><span>${esc(desc)}</span></button>`);
-      b.onclick = () => { state[g] = k; box.querySelectorAll('.choice').forEach((x) => x.classList.remove('active')); b.classList.add('active'); };
-      box.append(b);
-    });
-  }
-
+  const pbox = body.querySelector('[data-g="preset"]');
+  PRE.forEach(([k, ic, name]) => {
+    const b = el(`<button type="button" class="choice ${state.preset === k ? 'active' : ''}" style="text-align:center"><b style="font-size:1.6rem">${ic}</b><span>${name}</span></button>`);
+    b.onclick = () => { state.preset = k; pbox.querySelectorAll('.choice').forEach((x) => x.classList.remove('active')); b.classList.add('active'); };
+    pbox.append(b);
+  });
+  const cbox = body.querySelector('[data-g="clay"]');
+  Object.entries(CLAYS).forEach(([k, c]) => {
+    const b = el(`<button type="button" class="choice ${state.clay === k ? 'active' : ''}"><b><i class="swatch" style="background:${c.color}"></i>${esc(c.name)}</b></button>`);
+    b.onclick = () => { state.clay = k; cbox.querySelectorAll('.choice').forEach((x) => x.classList.remove('active')); b.classList.add('active'); };
+    cbox.append(b);
+  });
   modal({
     title: 'Yeni heykel',
     body,
-    wide: true,
     actions: [
       { label: 'Vazgeç' },
       {
-        label: 'Atölyeye geç →', primary: true, onClick: async (content) => {
+        label: 'Başla →', primary: true, onClick: async (content) => {
           const name = content.querySelector('[name=name]').value.trim() || 'Adsız heykel';
-          const id = db.uid();
-          const now = Date.now();
-          const s = {
-            id, owner: me.username, ownerName: me.displayName, name,
-            kind: content.querySelector('[name=kind]').value,
-            resolution: +content.querySelector('[name=res]').value,
-            realHeightCm: +content.querySelector('[name=height]').value || 30,
-            public: false, forSale: false, price: '', notes: '',
-            createdAt: now, updatedAt: now, thumbnail: '',
-            ops: [
-              { type: 'wireType', wire: state.wire, t: now },
-              { type: 'armature', preset: state.preset, radius: 0.016, wireType: state.wire, t: now },
-              { type: 'clayType', clay: state.clay, t: now },
-            ],
-          };
-          await db.put('sculptures', s);
+          const id = await createSculpture({ name, preset: state.preset, clay: state.clay });
           go('#heykel-' + id);
         },
       },
@@ -314,8 +277,6 @@ async function renderGallery() {
     <div class="row" style="margin-bottom:16px">
       <button class="btn sm primary" data-f="all">Tümü</button>
       <button class="btn sm" data-f="sale">Satılık</button>
-      <button class="btn sm" data-f="taslak">Taslaklar</button>
-      <button class="btn sm" data-f="dijital">Dijital</button>
     </div>
     <div class="grid"></div></div>`);
   app.append(page);

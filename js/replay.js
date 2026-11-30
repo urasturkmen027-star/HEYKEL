@@ -2,9 +2,8 @@
 import * as db from './db.js';
 import { Sculpture } from './sculpt.js';
 import { Viewer } from './viewer.js';
-import { CLAYS, WIRES } from './materials.js';
+import { CLAYS } from './materials.js';
 import { describeOp } from './ops.js';
-import { PRO_STAGES, STAGE_BY_ID } from './stages.js';
 import { esc, el, toast } from './ui.js';
 
 export async function openPlayer(app, s, me) {
@@ -31,12 +30,11 @@ export async function openPlayer(app, s, me) {
     <aside>
       <a href="${own ? '#heykel-' + s.id : '#galeri'}" class="small">← ${own ? 'Atölyeye dön' : 'Geri'}</a>
       <h2 style="margin-top:10px">${esc(s.name)}</h2>
-      <p class="small muted">Sanatçı: <b>${esc(s.ownerName || s.owner)}</b><br>${s.kind === 'taslak' ? 'Gerçek heykel taslağı' : 'Dijital heykel'} · ${s.realHeightCm} cm</p>
+      <p class="small muted">Sanatçı: <b>${esc(s.ownerName || s.owner)}</b></p>
       ${s.forSale ? `<p><span class="badge ok">Satılık${s.price ? ' · ' + esc(s.price) + ' ₺' : ''}</span></p>` : ''}
       ${s.notes ? `<div class="hint small" style="background:var(--panel-2);padding:8px 10px;border-radius:8px;white-space:pre-wrap">${esc(s.notes)}</div>` : ''}
       <div class="row small" style="margin:10px 0" data-mats></div>
-      <h3>Yapım aşamaları</h3>
-      <p class="small muted" style="margin-top:0" data-stagenow></p>
+      <h3>Kaydedilen anlar</h3>
       <div class="stage-list" data-stages></div>
       ${!own ? '<div class="divider"></div><button class="btn sm" data-copy>Kopyasını al ve üzerinde çalış</button>' : ''}
     </aside>
@@ -51,8 +49,7 @@ export async function openPlayer(app, s, me) {
   let index = 0, playing = false, acc = 0;
 
   function mats() {
-    view.querySelector('[data-mats]').innerHTML = `<span><i class="swatch" style="background:${CLAYS[sculpt.clayType].color}"></i>${CLAYS[sculpt.clayType].name}</span>
-      <span><i class="swatch" style="background:${WIRES[sculpt.wireType].color}"></i>${WIRES[sculpt.wireType].name}</span>`;
+    view.querySelector('[data-mats]').innerHTML = `<span><i class="swatch" style="background:${CLAYS[sculpt.clayType].color}"></i>${CLAYS[sculpt.clayType].name}</span>`;
   }
 
   function seek(i) {
@@ -63,10 +60,6 @@ export async function openPlayer(app, s, me) {
     range.value = i;
     view.querySelector('[data-i]').textContent = i;
     view.querySelector('[data-now]').textContent = i === 0 ? 'Başlangıç' : `${i}. ${describeOp(ops[i - 1])}`;
-    let done = 0;
-    for (let k = 0; k < i; k++) if (ops[k].stageId && STAGE_BY_ID[ops[k].stageId]) done = Math.max(done, STAGE_BY_ID[ops[k].stageId].index + 1);
-    const cur = PRO_STAGES[Math.min(done, PRO_STAGES.length - 1)];
-    view.querySelector('[data-stagenow]').textContent = done >= PRO_STAGES.length ? 'Tüm aşamalar tamamlandı' : `Şu an: ${done + 1}. aşama · ${cur.name}`;
     view.querySelectorAll('.chapter').forEach((it) => it.classList.toggle('on', +it.dataset.i < i));
     mats();
     if (i >= ops.length) setPlaying(false);
@@ -97,11 +90,11 @@ export async function openPlayer(app, s, me) {
   const stagesBox = view.querySelector('[data-stages]');
   const ticks = view.querySelector('.ticks');
   const stages = ops.map((o, i) => [o, i]).filter(([o]) => o.type === 'stage');
-  if (!stages.length) stagesBox.append(el(`<div class="empty small">Bu heykelde işaretli aşama yok. Zaman çizelgesiyle adım adım izleyebilirsin.</div>`));
+  if (!stages.length) stagesBox.append(el(`<div class="empty small">Kaydedilmiş an yok. Alttaki çizelgeyle adım adım izleyebilirsin.</div>`));
   stages.forEach(([o, i]) => {
-    const num = o.stageId && STAGE_BY_ID[o.stageId] ? STAGE_BY_ID[o.stageId].index + 1 + '. ' : '📍 ';
+    const num = '📸 ';
     const it = el(`<button class="chapter" data-i="${i}"><img src="${o.thumb || ''}" alt=""><div style="min-width:0"><div class="t">${num}${esc(o.name)}</div>
-      <div class="small muted">${i + 1}. adım${o.checks ? ' · ' + o.checks.filter(Boolean).length + '/' + o.checks.length + ' kontrol' : ''}</div>${o.note ? `<div class="n">${esc(o.note)}</div>` : ''}</div></button>`);
+      <div class="small muted">${i + 1}. adım</div>${o.note ? `<div class="n">${esc(o.note)}</div>` : ''}</div></button>`);
     it.onclick = () => { setPlaying(false); seek(i + 1); };
     stagesBox.append(it);
     const tk = el(`<div class="tick" title="${esc(o.name)}"></div>`);

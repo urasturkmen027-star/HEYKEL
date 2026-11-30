@@ -270,3 +270,17 @@ details.more > .in { padding: 4px 12px 12px; }
 .welcome ol { margin: 0; padding-left: 20px; line-height: 1.8; }
 .welcome .btn { background: #fff; color: var(--accent-2); border-color: #fff; }
 @media (max-width: 720px) { .welcome { grid-template-columns: 1fr; } }
+
+/* Sade atölye: aşama çubuğu yok */
+.editor.simple { grid-template-rows: 56px 1fr; }
+@media (max-width: 720px) { .editor.simple { grid-template-rows: 56px 1fr; } }
+@media (max-width: 720px) {
+  .editor.simple .ed-main { grid-template-columns: minmax(0, 1fr); }
+  .editor .topbar { gap: 6px; padding: 0 8px; overflow-x: auto; }
+  .editor .ed-name { min-width: 70px; max-width: 120px; flex: 1 1 auto; }
+  .editor .topbar .btn.sm { padding: 0.3em 0.55em; }
+  .editor [data-redo], .editor [data-tut] { display: none; }
+  .editor .side { min-width: 0; }
+}
+.editor .topbar .row { flex-wrap: nowrap; }
+[hidden] { display: none !important; }
